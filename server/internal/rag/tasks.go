@@ -27,7 +27,9 @@ const (
 // BuildTask 保存一个文档版本的可恢复构建状态。
 type BuildTask struct {
 	ID                int64          // ID 是数据库生成的任务标识。
+	OwnerID           uint           // OwnerID 是有权查询、取消和重试任务的系统用户。
 	DocumentVersionID int64          // DocumentVersionID 指向待构建的不可变文档版本。
+	RetryOfTaskID     *int64         // RetryOfTaskID 指向显式重试来源；首次构建时为空。
 	IndexVersionID    string         // IndexVersionID 是本次写入的 staging 索引版本。
 	PipelineVersion   string         // PipelineVersion 固定解析、切片和向量配置版本。
 	IdempotencyKey    string         // IdempotencyKey 阻止同一构建请求重复创建任务。
@@ -94,7 +96,9 @@ type OutboxEvent struct {
 
 // CreateBuildTaskRequest 描述事务内创建构建任务和 Outbox 所需的不变量。
 type CreateBuildTaskRequest struct {
+	OwnerID           uint   // OwnerID 必须是发起构建的系统用户。
 	DocumentVersionID int64  // DocumentVersionID 必须指向已持久化的不可变文档版本。
+	RetryOfTaskID     *int64 // RetryOfTaskID 仅在管理端显式重试时记录来源任务。
 	IndexVersionID    string // IndexVersionID 必须是尚未发布的 staging 版本。
 	PipelineVersion   string // PipelineVersion 固定本次构建参数快照。
 	IdempotencyKey    string // IdempotencyKey 由文档版本和 Pipeline 配置共同生成。
@@ -103,6 +107,9 @@ type CreateBuildTaskRequest struct {
 
 // Validate 拒绝无法安全排队或恢复的构建请求。
 func (r CreateBuildTaskRequest) Validate() error {
+	if r.OwnerID == 0 {
+		return errors.New("构建任务缺少所属用户")
+	}
 	if r.DocumentVersionID <= 0 {
 		return errors.New("构建任务缺少文档版本")
 	}
@@ -114,6 +121,9 @@ func (r CreateBuildTaskRequest) Validate() error {
 	}
 	if r.MaxAttempts <= 0 {
 		return errors.New("构建任务最大尝试次数必须大于零")
+	}
+	if r.RetryOfTaskID != nil && *r.RetryOfTaskID <= 0 {
+		return errors.New("构建任务重试来源无效")
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func TestRAGTaskOutboxConsumerAndLeaseRecovery(t *testing.T) {
 
 	store := NewRAGTaskStore(db)
 	request := rag.CreateBuildTaskRequest{
-		DocumentVersionID: 101, IndexVersionID: "index-" + uuid.NewString(), PipelineVersion: "pipeline-v1",
+		OwnerID: 7, DocumentVersionID: 101, IndexVersionID: "index-" + uuid.NewString(), PipelineVersion: "pipeline-v1",
 		IdempotencyKey: "integration-" + uuid.NewString(), MaxAttempts: 3,
 	}
 	rollbackKey := "rollback-" + uuid.NewString()
@@ -129,6 +130,8 @@ func TestRAGTaskOutboxConsumerAndLeaseRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildSucceeded, completed.Status)
 	require.Equal(t, int64(1), executions.Load())
+	_, err = store.GetOwnedBuildTask(t.Context(), 8, task.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 	require.NoError(t, broker.PublishTask(t.Context(), RabbitTaskMessage{
 		ID: strconv.FormatInt(task.ID, 10), Type: rag.BuildTaskEventV1,
@@ -192,11 +195,13 @@ func TestRAGTaskOutboxConsumerAndLeaseRecovery(t *testing.T) {
 	claim, err := store.ClaimBuildTask(t.Context(), cancelTask.ID, cancelTask.DocumentVersionID, "cancel-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildTaskClaimed, claim.State)
-	require.NoError(t, store.RequestBuildTaskCancellation(t.Context(), cancelTask.ID))
+	require.ErrorIs(t, store.RequestOwnedBuildTaskCancellation(t.Context(), 8, cancelTask.ID), gorm.ErrRecordNotFound)
+	require.NoError(t, store.RequestOwnedBuildTaskCancellation(t.Context(), 7, cancelTask.ID))
 	require.ErrorIs(t, store.HeartbeatBuildTask(t.Context(), cancelTask.ID, "cancel-worker", time.Minute), rag.ErrTaskCancellationRequested)
 	cancelled, err := store.FailBuildTask(t.Context(), cancelTask.ID, "cancel-worker", false, "cancelled")
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildCancelled, cancelled.Task.Status)
+	require.NoError(t, store.RequestOwnedBuildTaskCancellation(t.Context(), 7, cancelTask.ID), "重复取消应保持幂等")
 
 	recoveryRequest := request
 	recoveryRequest.DocumentVersionID = 102
@@ -213,11 +218,114 @@ func TestRAGTaskOutboxConsumerAndLeaseRecovery(t *testing.T) {
 	recoveredTask, err := store.GetBuildTask(t.Context(), recoveryTask.ID)
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildQueued, recoveredTask.Status)
+
+	retryKey := "manual-retry-" + uuid.NewString()
+	manualRetry, created, err := store.RetryOwnedBuildTask(t.Context(), 7, deadTask.ID, retryKey)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NotNil(t, manualRetry.RetryOfTaskID)
+	require.Equal(t, deadTask.ID, *manualRetry.RetryOfTaskID)
+	sameRetry, created, err := store.RetryOwnedBuildTask(t.Context(), 7, deadTask.ID, retryKey)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, manualRetry.ID, sameRetry.ID)
+	_, _, err = store.RetryOwnedBuildTask(t.Context(), 8, deadTask.ID, "other-owner-"+uuid.NewString())
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	verifyConcurrentTaskClaim(t, store, request)
+	verifyConcurrentOutboxClaim(t, db, store, request)
+}
+
+// verifyConcurrentTaskClaim 验证两个 Worker 竞争同一任务时只有一个获得执行租约。
+func verifyConcurrentTaskClaim(t *testing.T, store *RAGTaskStore, base rag.CreateBuildTaskRequest) {
+	t.Helper()
+	request := base
+	request.DocumentVersionID = 201
+	request.IdempotencyKey = "multi-worker-task-" + uuid.NewString()
+	task, _, err := store.CreateBuildTask(t.Context(), request)
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	claims := make(chan rag.BuildTaskClaim, 2)
+	errors := make(chan error, 2)
+	var workers sync.WaitGroup
+	for _, workerID := range []string{"worker-a", "worker-b"} {
+		workers.Go(func() {
+			<-start
+			claim, claimErr := store.ClaimBuildTask(t.Context(), task.ID, task.DocumentVersionID, workerID, time.Minute)
+			claims <- claim
+			errors <- claimErr
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(claims)
+	close(errors)
+
+	for claimErr := range errors {
+		require.NoError(t, claimErr)
+	}
+	states := map[rag.BuildTaskClaimState]int{}
+	var leaseOwner string
+	for claim := range claims {
+		states[claim.State]++
+		if claim.State == rag.BuildTaskClaimed {
+			leaseOwner = claim.Task.LeaseOwner
+		}
+	}
+	require.Equal(t, 1, states[rag.BuildTaskClaimed])
+	require.Equal(t, 1, states[rag.BuildTaskBusy])
+	require.NoError(t, store.ReleaseBuildTask(t.Context(), task.ID, leaseOwner))
+}
+
+// verifyConcurrentOutboxClaim 验证多个 Relay 使用 SKIP LOCKED 时不会领取重复事件。
+func verifyConcurrentOutboxClaim(t *testing.T, db *gorm.DB, store *RAGTaskStore, base rag.CreateBuildTaskRequest) {
+	t.Helper()
+	require.NoError(t, db.Exec(`UPDATE rag_outbox SET status = 'published', lease_owner = NULL, lease_expires_at = NULL`).Error)
+	for index := range 6 {
+		request := base
+		request.DocumentVersionID = int64(300 + index)
+		request.IdempotencyKey = "multi-relay-" + uuid.NewString()
+		_, _, err := store.CreateBuildTask(t.Context(), request)
+		require.NoError(t, err)
+	}
+
+	start := make(chan struct{})
+	eventBatches := make(chan []rag.OutboxEvent, 2)
+	errors := make(chan error, 2)
+	var relays sync.WaitGroup
+	for _, relayID := range []string{"relay-a", "relay-b"} {
+		relays.Go(func() {
+			<-start
+			events, claimErr := store.ClaimOutbox(t.Context(), relayID, 3, time.Minute)
+			eventBatches <- events
+			errors <- claimErr
+		})
+	}
+	close(start)
+	relays.Wait()
+	close(eventBatches)
+	close(errors)
+
+	for claimErr := range errors {
+		require.NoError(t, claimErr)
+	}
+	claimed := map[int64]struct{}{}
+	for events := range eventBatches {
+		require.Len(t, events, 3)
+		for _, event := range events {
+			_, duplicate := claimed[event.ID]
+			require.False(t, duplicate, "不同 Relay 不得领取同一 Outbox")
+			claimed[event.ID] = struct{}{}
+		}
+	}
+	require.Len(t, claimed, 6)
 }
 
 func workerTestSettings() config.Worker {
 	return config.Worker{
-		HealthPort: 8889, OutboxPollMilliseconds: 20, OutboxBatchSize: 10,
+		HealthPort: 8889, BuildConcurrency: 2, ProviderConcurrency: map[string]int{"embedding": 2, "reranker": 1},
+		OutboxPollMilliseconds: 20, OutboxBatchSize: 10,
 		LeaseSeconds: 5, HeartbeatSeconds: 1, RecoveryIntervalSeconds: 1,
 		OutboxMaxBackoffSeconds: 30,
 	}

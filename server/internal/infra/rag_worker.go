@@ -3,6 +3,7 @@ package infra
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
 // BuildTaskExecutor 执行已经获得租约的文档构建 Pipeline。
@@ -21,6 +23,12 @@ type BuildTaskExecutor func(context.Context, rag.BuildTask) error
 func ValidateWorkerSettings(settings config.Worker) error {
 	if settings.HealthPort <= 0 {
 		return errors.New("Worker 健康端口必须大于零")
+	}
+	if settings.BuildConcurrency <= 0 {
+		return errors.New("Worker 构建并发数必须大于零")
+	}
+	if _, err := rag.NewProviderLimiter(settings.ProviderConcurrency); err != nil {
+		return fmt.Errorf("校验 Worker Provider 并发配置: %w", err)
 	}
 	if settings.OutboxPollMilliseconds <= 0 || settings.OutboxBatchSize <= 0 {
 		return errors.New("Worker Outbox 轮询间隔和批量必须大于零")
@@ -149,19 +157,25 @@ func ConsumeBuildTasks(
 	defer func() {
 		runErr = errors.Join(runErr, consumer.Close())
 	}()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case delivery, open := <-consumer.Deliveries:
-			if !open {
-				return errors.New("RabbitMQ 构建任务投递通道已关闭")
+	group, groupCtx := errgroup.WithContext(ctx)
+	for range settings.BuildConcurrency {
+		group.Go(func() error {
+			for {
+				select {
+				case <-groupCtx.Done():
+					return nil
+				case delivery, open := <-consumer.Deliveries:
+					if !open {
+						return errors.New("RabbitMQ 构建任务投递通道已关闭")
+					}
+					if err := HandleBuildDelivery(groupCtx, store, broker, settings, workerID, executor, delivery); err != nil {
+						return err
+					}
+				}
 			}
-			if err := HandleBuildDelivery(ctx, store, broker, settings, workerID, executor, delivery); err != nil {
-				return err
-			}
-		}
+		})
 	}
+	return group.Wait()
 }
 
 // HandleBuildDelivery 完成单条消息的幂等领取、心跳、状态落库和 Ack/重试/死信。

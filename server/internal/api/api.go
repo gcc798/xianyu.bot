@@ -38,6 +38,7 @@ type API struct {
 	TelegramAPI      *TelegramAPIConfigAPI // TelegramAPI 管理 Telegram 应用凭据。
 	Resource         *ResourceAPI          // Resource 处理资源请求。
 	AgentSession     *AgentSessionAPI      // AgentSession 处理 Agent 会话请求。
+	RAGTask          *RAGTaskAPI           // RAGTask 处理知识构建任务管理请求。
 }
 
 // New 创建 HTTP 处理器集合。
@@ -70,5 +71,6 @@ func New(
 		TelegramAPI:      NewTelegramAPIConfigAPI(svc.TelegramAPI),
 		Resource:         NewResourceAPI(resources),
 		AgentSession:     NewAgentSessionAPI(sessions, runner, events),
+		RAGTask:          NewRAGTaskAPI(svc.RAGTask),
 	}
 }

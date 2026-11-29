@@ -43,11 +43,11 @@ func (s *RAGTaskStore) CreateBuildTask(ctx context.Context, request rag.CreateBu
 	created := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Exec(`INSERT INTO rag_build_tasks (
-			document_version_id, index_version_id, pipeline_version, idempotency_key,
+			owner_id, document_version_id, retry_of_task_id, index_version_id, pipeline_version, idempotency_key,
 			status, stage, progress, max_attempts
-		) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
 		ON CONFLICT (idempotency_key) DO NOTHING`,
-			request.DocumentVersionID, request.IndexVersionID, request.PipelineVersion,
+			request.OwnerID, request.DocumentVersionID, request.RetryOfTaskID, request.IndexVersionID, request.PipelineVersion,
 			request.IdempotencyKey, rag.BuildQueued, request.MaxAttempts,
 		)
 		if result.Error != nil {
@@ -61,7 +61,9 @@ func (s *RAGTaskStore) CreateBuildTask(ctx context.Context, request rag.CreateBu
 			return errors.New("RAG 构建任务创建后不可见")
 		}
 		if !created {
-			if task.DocumentVersionID != request.DocumentVersionID || task.IndexVersionID != request.IndexVersionID ||
+			if task.OwnerID != request.OwnerID || task.DocumentVersionID != request.DocumentVersionID ||
+				!sameOptionalInt64(task.RetryOfTaskID, request.RetryOfTaskID) ||
+				task.IndexVersionID != request.IndexVersionID ||
 				task.PipelineVersion != request.PipelineVersion || task.MaxAttempts != request.MaxAttempts {
 				return fmt.Errorf("%w: 构建任务幂等键已用于不同请求", rag.ErrInvalidRequest)
 			}
@@ -352,6 +354,68 @@ func (s *RAGTaskStore) RequestBuildTaskCancellation(ctx context.Context, taskID 
 	return nil
 }
 
+// RequestOwnedBuildTaskCancellation 只允许任务所属用户发起取消，避免通过任务 ID 越权操作。
+func (s *RAGTaskStore) RequestOwnedBuildTaskCancellation(ctx context.Context, ownerID uint, taskID int64) error {
+	if ownerID == 0 || taskID <= 0 {
+		return rag.ErrInvalidRequest
+	}
+	result := s.db.WithContext(ctx).Exec(`UPDATE rag_build_tasks
+		SET cancel_requested = TRUE,
+			status = CASE WHEN status IN (?, ?) THEN ? ELSE status END,
+			stage = CASE WHEN status IN (?, ?) THEN 'cancelled' ELSE stage END,
+			completed_at = CASE WHEN status IN (?, ?) THEN CURRENT_TIMESTAMP ELSE completed_at END,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND owner_id = ? AND status IN (?, ?, ?)`,
+		rag.BuildQueued, rag.BuildFailed, rag.BuildCancelled,
+		rag.BuildQueued, rag.BuildFailed,
+		rag.BuildQueued, rag.BuildFailed,
+		taskID, ownerID, rag.BuildQueued, rag.BuildRunning, rag.BuildFailed,
+	)
+	if result.Error != nil {
+		return fmt.Errorf("取消所属用户的 RAG 构建任务: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return s.confirmOwnedTaskExists(ctx, ownerID, taskID)
+	}
+	return nil
+}
+
+// RetryOwnedBuildTask 为失败或取消任务创建独立的新任务和 Outbox，并保留来源任务不变。
+func (s *RAGTaskStore) RetryOwnedBuildTask(
+	ctx context.Context,
+	ownerID uint,
+	taskID int64,
+	idempotencyKey string,
+) (rag.BuildTask, bool, error) {
+	if ownerID == 0 || taskID <= 0 || strings.TrimSpace(idempotencyKey) == "" {
+		return rag.BuildTask{}, false, rag.ErrInvalidRequest
+	}
+	var retried rag.BuildTask
+	var created bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var source rag.BuildTask
+		if err := tx.Raw(`SELECT * FROM rag_build_tasks WHERE id = ? AND owner_id = ? FOR UPDATE`, taskID, ownerID).Scan(&source).Error; err != nil {
+			return fmt.Errorf("锁定待重试 RAG 构建任务: %w", err)
+		}
+		if source.ID == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if source.Status != rag.BuildFailed && source.Status != rag.BuildCancelled {
+			return fmt.Errorf("%w: 只有失败或取消的构建任务可以显式重试", rag.ErrInvalidRequest)
+		}
+		retryOfTaskID := source.ID
+		request := rag.CreateBuildTaskRequest{
+			OwnerID: ownerID, DocumentVersionID: source.DocumentVersionID, RetryOfTaskID: &retryOfTaskID,
+			IndexVersionID: source.IndexVersionID, PipelineVersion: source.PipelineVersion,
+			IdempotencyKey: idempotencyKey, MaxAttempts: source.MaxAttempts,
+		}
+		var err error
+		retried, created, err = NewRAGTaskStore(tx).CreateBuildTask(ctx, request)
+		return err
+	})
+	return retried, created, err
+}
+
 // GetBuildTask 读取任务最新状态，供管理端查询和集成测试使用。
 func (s *RAGTaskStore) GetBuildTask(ctx context.Context, taskID int64) (rag.BuildTask, error) {
 	var task rag.BuildTask
@@ -362,6 +426,35 @@ func (s *RAGTaskStore) GetBuildTask(ctx context.Context, taskID int64) (rag.Buil
 		return rag.BuildTask{}, gorm.ErrRecordNotFound
 	}
 	return task, nil
+}
+
+// GetOwnedBuildTask 按任务 ID 和所属用户读取任务，不向其他用户泄露任务是否存在。
+func (s *RAGTaskStore) GetOwnedBuildTask(ctx context.Context, ownerID uint, taskID int64) (rag.BuildTask, error) {
+	if ownerID == 0 || taskID <= 0 {
+		return rag.BuildTask{}, rag.ErrInvalidRequest
+	}
+	var task rag.BuildTask
+	if err := s.db.WithContext(ctx).Raw(`SELECT * FROM rag_build_tasks WHERE id = ? AND owner_id = ?`, taskID, ownerID).Scan(&task).Error; err != nil {
+		return rag.BuildTask{}, fmt.Errorf("读取所属用户的 RAG 构建任务: %w", err)
+	}
+	if task.ID == 0 {
+		return rag.BuildTask{}, gorm.ErrRecordNotFound
+	}
+	return task, nil
+}
+
+func (s *RAGTaskStore) confirmOwnedTaskExists(ctx context.Context, ownerID uint, taskID int64) error {
+	var task rag.BuildTask
+	if err := s.db.WithContext(ctx).Raw(`SELECT id, status FROM rag_build_tasks WHERE id = ? AND owner_id = ?`, taskID, ownerID).Scan(&task).Error; err != nil {
+		return fmt.Errorf("确认所属用户的 RAG 构建任务: %w", err)
+	}
+	if task.ID == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	if task.Status == rag.BuildCancelled {
+		return nil
+	}
+	return fmt.Errorf("%w: 当前任务状态不允许取消", rag.ErrInvalidRequest)
 }
 
 func validateLeaseClaim(owner string, limit int, lease time.Duration) error {
@@ -392,4 +485,11 @@ func expectLeaseUpdate(result *gorm.DB, operation string) error {
 		return rag.ErrTaskLeaseLost
 	}
 	return nil
+}
+
+func sameOptionalInt64(left, right *int64) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
 }

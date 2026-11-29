@@ -21,6 +21,7 @@
 ```text
 Router -> API -> Service -> Model
                  -> Xianyu
+                 -> RAG Task Store
 
 API -> Agent -> Tool
              -> MCP
@@ -50,6 +51,7 @@ Worker -> RAG Task Store -> PostgreSQL
 - RAG 基础契约复用 Eino 的文档解析、转换和 Embedding 接口，并以独立 `VectorStore` 统一 pgvector 与 Milvus。构建任务和 Outbox 以 PostgreSQL 为事实来源；真实知识构建 Pipeline 将在 Phase 04 接入。
 - API 与 Worker 使用同一镜像的不同入口。Worker 独立连接 PostgreSQL 和 RabbitMQ，暴露 `/health` 与 `/ready`；RabbitMQ 使用持久 Topic Exchange、构建主队列、短中长三级 TTL 重试队列和死信队列，发布必须取得 Publisher Confirm，消费使用独立连接和手动 Ack。连接中断时客户端自动恢复连接与拓扑，恢复期间 `/ready` 返回未就绪；重试耗尽后 Worker 退出并交由进程管理器重启，避免永久处于失效状态。
 - 构建任务与 Outbox 在同一数据库事务内创建。Outbox Relay 使用 `FOR UPDATE SKIP LOCKED` 竞争领取，Confirm 后才标记已发布；发布结果不确定时由过期租约触发重复投递。Consumer 以任务终态和租约幂等处理重复消息，运行期间续租，崩溃后由扫描器重新排队；可重试错误进入分级 TTL 队列，不可重试或超限任务同时写入 PostgreSQL 失败终态并进入死信队列。
+- 单个 Worker 通过配置限制并行构建数，Embedding、Reranker 等外部 Provider 使用相互独立的命名并发配额。任务查询、取消和显式重试经鉴权 API 进入 Service，并始终以 `owner_id` 过滤；显式重试保留原终态任务，创建带来源链路的新任务与 Outbox，不直接操作 Broker 队列。
 - Phase 02 已实现 Consumer 引擎但未在生产 Worker 注册空执行器；Phase 04 接入真实 Parser/Chunk/Embedding Pipeline 后才开始消费构建队列，避免未构建文档被标记为成功。
 
 ## Web 前端

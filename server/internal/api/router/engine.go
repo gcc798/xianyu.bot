@@ -45,6 +45,7 @@ func (r *Router) Engine(jwt *security.JWT) *gin.Engine {
 	r.TelegramAPI.Init(private)
 	r.Resource.Init(private)
 	r.AgentSession.Init(private)
+	r.RAGTask.Init(private)
 	r.Resource.InitInternal(engine.Group("/xy/internal"))
 	r.TelegramAPI.InitInternal(engine.Group("/xy/internal"))
 

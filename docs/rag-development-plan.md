@@ -4,11 +4,11 @@
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 当前开发阶段 | Phase 02：多进程架构、消息队列及异步任务机制（进行中） |
-| 已完成阶段 | Phase 01 |
-| 总体开发进度 | 1 / 11（9%） |
+| 当前开发阶段 | Phase 03：向量数据库抽象及 pgvector、Milvus 实现（进行中） |
+| 已完成阶段 | Phase 01、Phase 02 |
+| 总体开发进度 | 2 / 11（18%） |
 | 当前阻塞问题 | 无；评估集人工核验和最终效果调优按用户决定延后至功能完成后的 Phase 09，不阻塞功能开发 |
-| 下一步开发任务 | 增加多 Worker 并发和 Provider 级限流，补齐管理端任务取消/重试能力并完成并发故障验证 |
+| 下一步开发任务 | 实现 VectorStore Provider Registry 与共享契约测试，优先完成默认 pgvector Provider |
 | 最后更新时间 | 2026-11-29 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
@@ -429,7 +429,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 - [x] 增加 Worker 进程入口、共享配置、优雅退出、健康检查和 Compose 部署。
 - [x] 接入 RabbitMQ，建立持久主队列、分级重试队列、死信队列和手动 Ack。
 - [x] 实现任务状态、Outbox Relay、Publisher Confirm、幂等消费、租约心跳和过期恢复。
-- [ ] 增加多 Worker 并发、Provider 级限流、任务取消和管理端重试能力。
+- [x] 增加多 Worker 并发、Provider 级限流、任务取消和管理端重试能力。
 - [x] 建立 RabbitMQ 与 PostgreSQL 真实组件集成测试。
 
 **验收标准**：
@@ -441,7 +441,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 02 完成
+- [x] Phase 02 完成
 
 ### Phase 03：向量数据库抽象及 pgvector、Milvus 实现
 
@@ -676,8 +676,8 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 阶段 | 状态 | 完成时间 | 验收记录 | 遗留问题 |
 | --- | --- | --- | --- | --- |
 | Phase 01 基础架构与领域模型设计 | 已完成 | 2026-11-28 | 领域边界、Provider 契约、双向量库、Embedding 运行基线及 Tika Parser 首个实现已锁定 | 效果准确性核验按用户决定转入 Phase 09 |
-| Phase 02 多进程、消息队列与异步任务 | 进行中 | - | Worker、RabbitMQ、Transactional Outbox、Confirm 后落库、幂等消费、心跳、过期恢复、分级重试和死信已通过隔离 PostgreSQL/RabbitMQ 真实组件验证 | 多 Worker 并发上限、Provider 级限流及管理端取消/重试入口尚未完成；真实 Pipeline 在 Phase 04 接入 |
-| Phase 03 VectorStore 与双实现 | 未开始 | - | - | - |
+| Phase 02 多进程、消息队列与异步任务 | 已完成 | 2026-11-29 | 独立 Worker、Outbox/Confirm、幂等消费、租约恢复、分级重试、死信、构建并发、Provider 配额及 owner 隔离的取消/重试已通过单元测试和隔离 PostgreSQL/RabbitMQ 真实组件测试；双 Worker 任务竞争与双 Relay `SKIP LOCKED` 无重复 | 真实 Pipeline Consumer 按依赖在 Phase 04 注册，不以空执行器制造虚假成功 |
+| Phase 03 VectorStore 与双实现 | 进行中 | - | - | - |
 | Phase 04 知识管理与构建 Pipeline | 未开始 | - | - | - |
 | Phase 05 基础 RAG | 未开始 | - | - | - |
 | Phase 06 Advanced RAG | 未开始 | - | - | - |
@@ -696,9 +696,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 ### 下一步任务
 
-1. 增加 Worker 全局并发上限，并为后续 Embedding Provider 与 VectorStore 写入预留有实际消费者的独立并发槽。
-2. 在 Service/API 中提供 owner 校验后的任务取消和显式重试入口；重试只创建新尝试/Outbox，不直接操作 RabbitMQ 队列。
-3. 使用多个 Worker 实例验证 `SKIP LOCKED`、任务租约竞争、取消、故障恢复和优雅退出，完成 Phase 02 验收。
+1. 实现 VectorStore Provider Registry 和可由 pgvector、Milvus 共同运行的契约测试。
+2. 增加 pgvector 增量迁移、Provider 实现、租户 Metadata Filter、批量写入和 HNSW 管理。
+3. 完成 pgvector 真实组件测试后接入 Milvus 可选 Compose Profile，并运行同一套契约测试。
 
 ## 15. 决策与调整记录
 
@@ -718,5 +718,6 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-28 | Phase 02 | RabbitMQ 锁定 4.4.1，Go 客户端锁定 `amqp091-go` v1.15.0；API 与 Worker 使用同一镜像的独立入口 | 官方当前稳定版本和客户端已修复既有安全问题；独立消费连接避免 Broker 流控同时阻塞发布确认与消费 Ack | 默认 Compose 增加 RabbitMQ 和 Worker；发布使用持久消息与 Confirm，消费使用 Prefetch 和手动 Ack，Outbox/租约在下一任务组落地 |
 | 2026-11-28 | Phase 02 | 发布与消费连接启用自动恢复，Worker 就绪探针跟随连接生命周期状态 | RabbitMQ 容器重启实测暴露旧连接不会自行恢复，Worker 会持续未就绪 | Broker 短时中断时 Worker 暂时退出就绪状态，连接和拓扑恢复后无需重启即可继续；自动恢复耗尽后进程退出并由编排器重启，任务级恢复仍由后续 Outbox 与租约实现 |
 | 2026-11-29 | Phase 02 | 构建任务和 Outbox 使用 PostgreSQL 事实表；Relay 竞争领取并在 Confirm 后落库，Consumer 以租约和任务终态保证幂等 | 数据库提交与消息发布需要最终一致性，RabbitMQ 重投和 Worker 崩溃均不能重复产生业务产物 | 隔离数据库和 vhost 已验证事务回滚无消息、Broker 恢复后补投、重复消息只执行一次、租约恢复、分级重试和死信同步；生产 Consumer 等 Phase 04 真实 Pipeline 后启用 |
+| 2026-11-29 | Phase 02 | 构建任务增加 owner 与显式重试来源；管理 API 只按 owner 查询、取消和重试，重试创建新任务与 Outbox；Worker 构建并发和 Provider 配额分别控制 | 防止任务 ID 越权、保留失败历史，并避免单个外部 Provider 耗尽整个 Worker | 已验证 owner 隔离、取消幂等、重试幂等、双 Worker 租约竞争和双 Relay 无重复领取；历史零 owner 任务不向管理端暴露 |
 
 后续调整必须追加记录，不覆盖历史原因。阶段顺序可以因验证结果调整，但不得跳过实际前置依赖或提前标记完成。

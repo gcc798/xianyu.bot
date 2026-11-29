@@ -38,6 +38,10 @@ rabbitmq:
 
 worker:
   health-port: 8889
+  build-concurrency: 4
+  provider-concurrency:
+    embedding: 2
+    reranker: 2
   outbox-poll-milliseconds: 500
   outbox-batch-size: 20
   lease-seconds: 30

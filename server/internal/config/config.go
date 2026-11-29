@@ -66,13 +66,15 @@ type RabbitMQ struct {
 
 // Worker 描述独立后台进程的运行、Outbox 和任务租约参数。
 type Worker struct {
-	HealthPort              int `mapstructure:"health-port" json:"health-port" yaml:"health-port"`                                              // HealthPort 是 Worker 存活和就绪探针端口。
-	OutboxPollMilliseconds  int `mapstructure:"outbox-poll-milliseconds" json:"outbox-poll-milliseconds" yaml:"outbox-poll-milliseconds"`       // OutboxPollMilliseconds 是无待投递事件时的轮询间隔。
-	OutboxBatchSize         int `mapstructure:"outbox-batch-size" json:"outbox-batch-size" yaml:"outbox-batch-size"`                            // OutboxBatchSize 是一次竞争领取的事件上限。
-	LeaseSeconds            int `mapstructure:"lease-seconds" json:"lease-seconds" yaml:"lease-seconds"`                                        // LeaseSeconds 是任务和 Outbox 单次租约秒数。
-	HeartbeatSeconds        int `mapstructure:"heartbeat-seconds" json:"heartbeat-seconds" yaml:"heartbeat-seconds"`                            // HeartbeatSeconds 是运行任务续租间隔，必须小于租约。
-	RecoveryIntervalSeconds int `mapstructure:"recovery-interval-seconds" json:"recovery-interval-seconds" yaml:"recovery-interval-seconds"`    // RecoveryIntervalSeconds 是扫描过期任务租约的间隔。
-	OutboxMaxBackoffSeconds int `mapstructure:"outbox-max-backoff-seconds" json:"outbox-max-backoff-seconds" yaml:"outbox-max-backoff-seconds"` // OutboxMaxBackoffSeconds 限制发布失败退避上限。
+	HealthPort              int            `mapstructure:"health-port" json:"health-port" yaml:"health-port"`                                              // HealthPort 是 Worker 存活和就绪探针端口。
+	BuildConcurrency        int            `mapstructure:"build-concurrency" json:"build-concurrency" yaml:"build-concurrency"`                            // BuildConcurrency 是单个 Worker 同时执行的文档构建任务上限。
+	ProviderConcurrency     map[string]int `mapstructure:"provider-concurrency" json:"provider-concurrency" yaml:"provider-concurrency"`                   // ProviderConcurrency 按 Provider 名称限制单实例并发调用数。
+	OutboxPollMilliseconds  int            `mapstructure:"outbox-poll-milliseconds" json:"outbox-poll-milliseconds" yaml:"outbox-poll-milliseconds"`       // OutboxPollMilliseconds 是无待投递事件时的轮询间隔。
+	OutboxBatchSize         int            `mapstructure:"outbox-batch-size" json:"outbox-batch-size" yaml:"outbox-batch-size"`                            // OutboxBatchSize 是一次竞争领取的事件上限。
+	LeaseSeconds            int            `mapstructure:"lease-seconds" json:"lease-seconds" yaml:"lease-seconds"`                                        // LeaseSeconds 是任务和 Outbox 单次租约秒数。
+	HeartbeatSeconds        int            `mapstructure:"heartbeat-seconds" json:"heartbeat-seconds" yaml:"heartbeat-seconds"`                            // HeartbeatSeconds 是运行任务续租间隔，必须小于租约。
+	RecoveryIntervalSeconds int            `mapstructure:"recovery-interval-seconds" json:"recovery-interval-seconds" yaml:"recovery-interval-seconds"`    // RecoveryIntervalSeconds 是扫描过期任务租约的间隔。
+	OutboxMaxBackoffSeconds int            `mapstructure:"outbox-max-backoff-seconds" json:"outbox-max-backoff-seconds" yaml:"outbox-max-backoff-seconds"` // OutboxMaxBackoffSeconds 限制发布失败退避上限。
 }
 
 // MCP 描述 MCP 后台刷新、健康检查和连接回收节奏。

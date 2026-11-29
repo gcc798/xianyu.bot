@@ -8,7 +8,7 @@ import (
 
 func TestCreateBuildTaskRequestValidate(t *testing.T) {
 	request := CreateBuildTaskRequest{
-		DocumentVersionID: 10, IndexVersionID: "index-v1", PipelineVersion: "pipeline-v1",
+		OwnerID: 7, DocumentVersionID: 10, IndexVersionID: "index-v1", PipelineVersion: "pipeline-v1",
 		IdempotencyKey: "document-10-pipeline-v1", MaxAttempts: 4,
 	}
 	require.NoError(t, request.Validate())
