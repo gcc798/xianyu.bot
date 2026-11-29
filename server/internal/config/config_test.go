@@ -29,6 +29,11 @@ func TestServerConfigFiles(t *testing.T) {
 			require.Positive(t, settings.RabbitMQ.Prefetch)
 			require.Positive(t, settings.RabbitMQ.PublishTimeoutSeconds)
 			require.Positive(t, settings.Worker.HealthPort)
+			require.Positive(t, settings.Worker.OutboxPollMilliseconds)
+			require.Positive(t, settings.Worker.OutboxBatchSize)
+			require.Greater(t, settings.Worker.LeaseSeconds, settings.Worker.HeartbeatSeconds)
+			require.Positive(t, settings.Worker.RecoveryIntervalSeconds)
+			require.Positive(t, settings.Worker.OutboxMaxBackoffSeconds)
 		})
 	}
 }

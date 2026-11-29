@@ -8,8 +8,8 @@
 | 已完成阶段 | Phase 01 |
 | 总体开发进度 | 1 / 11（9%） |
 | 当前阻塞问题 | 无；评估集人工核验和最终效果调优按用户决定延后至功能完成后的 Phase 09，不阻塞功能开发 |
-| 下一步开发任务 | 实现 RAG 任务状态、Transactional Outbox Relay、Publisher Confirm 后落库、幂等消费、租约心跳和过期恢复 |
-| 最后更新时间 | 2026-11-28 |
+| 下一步开发任务 | 增加多 Worker 并发和 Provider 级限流，补齐管理端任务取消/重试能力并完成并发故障验证 |
+| 最后更新时间 | 2026-11-29 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
 
@@ -31,8 +31,8 @@
 
 当前需要补齐的关键能力：
 
-- 后端已增加独立 `cmd/worker` 进程和 RabbitMQ 基础设施；MCP 后台任务和 Telegram 资源任务仍在 Server 内运行，RAG 业务任务尚未接入 Worker。
-- 已引入 RabbitMQ，尚未引入 Transactional Outbox、pgvector、Milvus、业务 Embedding Provider 或 Reranker；已建立独立的本地 Embedding 与检索指标验证工具，但尚未接入业务运行链路。
+- 后端已增加独立 `cmd/worker` 进程、RabbitMQ、Transactional Outbox、构建任务租约和恢复基础设施；MCP 后台任务和 Telegram 资源任务仍在 Server 内运行，真实 RAG 构建 Pipeline 将在 Phase 04 接入 Consumer。
+- 尚未引入 pgvector、Milvus 业务实现或 Reranker；已建立独立的本地 Embedding、检索指标和异步任务可靠性验证工具，但尚未接入知识管理 API。
 - Eino 已提供 Document、Embedding、Indexer 和 Retriever 基础接口，但仓库只使用了 Chat Model；现有依赖不能直接完成完整知识构建与 Advanced RAG。
 - 当前自动回复是确定性规则匹配，尚无客服 Agent 的意图识别、知识检索、可信度降级和 Agentic RAG。
 - 当前 PostgreSQL 镜像是官方 `postgres:19-alpine`，不包含 pgvector 扩展，必须先验证兼容的构建和升级方式。
@@ -428,9 +428,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 - [x] 增加 Worker 进程入口、共享配置、优雅退出、健康检查和 Compose 部署。
 - [x] 接入 RabbitMQ，建立持久主队列、分级重试队列、死信队列和手动 Ack。
-- [ ] 实现任务状态、Outbox Relay、Publisher Confirm、幂等消费、租约心跳和过期恢复。
+- [x] 实现任务状态、Outbox Relay、Publisher Confirm、幂等消费、租约心跳和过期恢复。
 - [ ] 增加多 Worker 并发、Provider 级限流、任务取消和管理端重试能力。
-- [ ] 建立 RabbitMQ 与 PostgreSQL 真实组件集成测试。
+- [x] 建立 RabbitMQ 与 PostgreSQL 真实组件集成测试。
 
 **验收标准**：
 
@@ -676,7 +676,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 阶段 | 状态 | 完成时间 | 验收记录 | 遗留问题 |
 | --- | --- | --- | --- | --- |
 | Phase 01 基础架构与领域模型设计 | 已完成 | 2026-11-28 | 领域边界、Provider 契约、双向量库、Embedding 运行基线及 Tika Parser 首个实现已锁定 | 效果准确性核验按用户决定转入 Phase 09 |
-| Phase 02 多进程、消息队列与异步任务 | 进行中 | - | Worker 独立进程、健康探针、RabbitMQ 持久拓扑、Publisher Confirm、手动 Ack、短时连接自动恢复和恢复耗尽退出重启已通过真实组件验证 | Outbox、任务租约、幂等消费、并发限制和任务恢复机制尚未实现 |
+| Phase 02 多进程、消息队列与异步任务 | 进行中 | - | Worker、RabbitMQ、Transactional Outbox、Confirm 后落库、幂等消费、心跳、过期恢复、分级重试和死信已通过隔离 PostgreSQL/RabbitMQ 真实组件验证 | 多 Worker 并发上限、Provider 级限流及管理端取消/重试入口尚未完成；真实 Pipeline 在 Phase 04 接入 |
 | Phase 03 VectorStore 与双实现 | 未开始 | - | - | - |
 | Phase 04 知识管理与构建 Pipeline | 未开始 | - | - | - |
 | Phase 05 基础 RAG | 未开始 | - | - | - |
@@ -696,9 +696,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 ### 下一步任务
 
-1. 新增 RAG 构建任务和 Outbox 增量迁移，在同一 PostgreSQL 事务内创建任务与待投递事件。
-2. 实现 Worker Outbox Relay、`FOR UPDATE SKIP LOCKED` 竞争领取和 Confirm 后落库。
-3. 实现 Consumer 幂等领取、租约心跳、过期恢复、分级重试和死信状态同步。
+1. 增加 Worker 全局并发上限，并为后续 Embedding Provider 与 VectorStore 写入预留有实际消费者的独立并发槽。
+2. 在 Service/API 中提供 owner 校验后的任务取消和显式重试入口；重试只创建新尝试/Outbox，不直接操作 RabbitMQ 队列。
+3. 使用多个 Worker 实例验证 `SKIP LOCKED`、任务租约竞争、取消、故障恢复和优雅退出，完成 Phase 02 验收。
 
 ## 15. 决策与调整记录
 
@@ -717,5 +717,6 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-28 | Phase 01/09 | 人工 Qrels、文档业务预期、公开集基线和最终效果调优延后至功能完成后 | 自动化只能验证结构一致性和已给定金标准，不能替代用户判断业务真值；通用公开集也不能代表闲鱼真实分布 | Phase 01 完成并进入 Phase 02；Phase 02 至 Phase 08 使用当前开发基线，Phase 09 由用户参与核验和调优，未核验结果不得用于生产效果承诺 |
 | 2026-11-28 | Phase 02 | RabbitMQ 锁定 4.4.1，Go 客户端锁定 `amqp091-go` v1.15.0；API 与 Worker 使用同一镜像的独立入口 | 官方当前稳定版本和客户端已修复既有安全问题；独立消费连接避免 Broker 流控同时阻塞发布确认与消费 Ack | 默认 Compose 增加 RabbitMQ 和 Worker；发布使用持久消息与 Confirm，消费使用 Prefetch 和手动 Ack，Outbox/租约在下一任务组落地 |
 | 2026-11-28 | Phase 02 | 发布与消费连接启用自动恢复，Worker 就绪探针跟随连接生命周期状态 | RabbitMQ 容器重启实测暴露旧连接不会自行恢复，Worker 会持续未就绪 | Broker 短时中断时 Worker 暂时退出就绪状态，连接和拓扑恢复后无需重启即可继续；自动恢复耗尽后进程退出并由编排器重启，任务级恢复仍由后续 Outbox 与租约实现 |
+| 2026-11-29 | Phase 02 | 构建任务和 Outbox 使用 PostgreSQL 事实表；Relay 竞争领取并在 Confirm 后落库，Consumer 以租约和任务终态保证幂等 | 数据库提交与消息发布需要最终一致性，RabbitMQ 重投和 Worker 崩溃均不能重复产生业务产物 | 隔离数据库和 vhost 已验证事务回滚无消息、Broker 恢复后补投、重复消息只执行一次、租约恢复、分级重试和死信同步；生产 Consumer 等 Phase 04 真实 Pipeline 后启用 |
 
 后续调整必须追加记录，不覆盖历史原因。阶段顺序可以因验证结果调整，但不得跳过实际前置依赖或提前标记完成。

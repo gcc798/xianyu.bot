@@ -27,6 +27,9 @@ API -> Agent -> Tool
              -> Model
 
 Xianyu Tool -> Service
+
+Worker -> RAG Task Store -> PostgreSQL
+       -> Outbox Relay -> RabbitMQ
 ```
 
 - `cmd/server` 负责组装，不承载业务。
@@ -44,8 +47,10 @@ Xianyu Tool -> Service
 - Telegram API 应用凭据和 FloodWait 截止时间由 Go 管理，Hash 使用现有凭据加密；Telegram Python 服务按配置模式通过 Compose 自动生成、随专用卷持久保存的服务令牌从 Go 内部接口取得最高且未限流的 API ID，任务遇到 FloodWait 后切换配置并继续，连续 5 个不同 API ID 限流时失败。
 - Agent 从配置快照读取按优先级排序的模型，使用 Eino 模型 Failover 在同次运行内降级；轨迹只记录模型名称和失败摘要，不记录凭据。
 - PostgreSQL 由依赖注入传递，不使用包级数据库。
-- RAG 基础契约复用 Eino 的文档解析、转换和 Embedding 接口，并以独立 `VectorStore` 统一 pgvector 与 Milvus；当前尚未接入知识构建 Pipeline。
+- RAG 基础契约复用 Eino 的文档解析、转换和 Embedding 接口，并以独立 `VectorStore` 统一 pgvector 与 Milvus。构建任务和 Outbox 以 PostgreSQL 为事实来源；真实知识构建 Pipeline 将在 Phase 04 接入。
 - API 与 Worker 使用同一镜像的不同入口。Worker 独立连接 PostgreSQL 和 RabbitMQ，暴露 `/health` 与 `/ready`；RabbitMQ 使用持久 Topic Exchange、构建主队列、短中长三级 TTL 重试队列和死信队列，发布必须取得 Publisher Confirm，消费使用独立连接和手动 Ack。连接中断时客户端自动恢复连接与拓扑，恢复期间 `/ready` 返回未就绪；重试耗尽后 Worker 退出并交由进程管理器重启，避免永久处于失效状态。
+- 构建任务与 Outbox 在同一数据库事务内创建。Outbox Relay 使用 `FOR UPDATE SKIP LOCKED` 竞争领取，Confirm 后才标记已发布；发布结果不确定时由过期租约触发重复投递。Consumer 以任务终态和租约幂等处理重复消息，运行期间续租，崩溃后由扫描器重新排队；可重试错误进入分级 TTL 队列，不可重试或超限任务同时写入 PostgreSQL 失败终态并进入死信队列。
+- Phase 02 已实现 Consumer 引擎但未在生产 Worker 注册空执行器；Phase 04 接入真实 Parser/Chunk/Embedding Pipeline 后才开始消费构建队列，避免未构建文档被标记为成功。
 
 ## Web 前端
 

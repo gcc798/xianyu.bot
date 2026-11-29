@@ -38,6 +38,12 @@ rabbitmq:
 
 worker:
   health-port: 8889
+  outbox-poll-milliseconds: 500
+  outbox-batch-size: 20
+  lease-seconds: 30
+  heartbeat-seconds: 10
+  recovery-interval-seconds: 15
+  outbox-max-backoff-seconds: 30
 
 postgres:
   host: postgres

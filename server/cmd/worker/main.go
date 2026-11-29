@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/infra"
+	"github.com/google/uuid"
 	_ "go.uber.org/automaxprocs"
 	"go.uber.org/zap"
 )
@@ -32,6 +35,9 @@ func run() (runErr error) {
 		return fmt.Errorf("加载 Worker 配置: %w", err)
 	}
 	zap.ReplaceGlobals(infra.Zap(settings.Log))
+	if err := infra.ValidateWorkerSettings(settings.Worker); err != nil {
+		return fmt.Errorf("校验 Worker 配置: %w", err)
+	}
 	db := infra.Postgres(settings.Postgres)
 	if db == nil {
 		return errors.New("Worker 必须配置 PostgreSQL 数据库")
@@ -57,6 +63,12 @@ func run() (runErr error) {
 	if err := broker.DeclareRAGTopology(settings.RabbitMQ); err != nil {
 		return err
 	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("读取 Worker 主机名: %w", err)
+	}
+	workerID := hostname + "-" + uuid.NewString()
+	taskStore := infra.NewRAGTaskStore(db)
 
 	readiness := func(checkCtx context.Context) error {
 		if err := sqlDB.PingContext(checkCtx); err != nil {
@@ -68,20 +80,37 @@ func run() (runErr error) {
 		return nil
 	}
 	workerCtx, cancelWorker := context.WithCancelCause(ctx)
-	defer cancelWorker(nil)
-	go func() {
+	var background sync.WaitGroup
+	background.Go(func() {
 		select {
 		case fatalErr := <-broker.FatalErrors():
 			cancelWorker(fmt.Errorf("RabbitMQ 自动恢复失败: %w", fatalErr))
 		case <-workerCtx.Done():
 		}
-	}()
+	})
+	background.Go(func() {
+		if err := infra.RunOutboxRelay(workerCtx, taskStore, broker, settings.Worker, workerID); err != nil {
+			cancelWorker(fmt.Errorf("运行 RAG Outbox Relay: %w", err))
+		}
+	})
+	background.Go(func() {
+		interval := time.Duration(settings.Worker.RecoveryIntervalSeconds) * time.Second
+		if err := infra.RunBuildTaskRecovery(workerCtx, taskStore, interval); err != nil {
+			cancelWorker(fmt.Errorf("运行 RAG 任务恢复: %w", err))
+		}
+	})
 	zap.L().Info("RAG Worker 启动")
-	if err := infra.RunHealthServer(workerCtx, settings.Worker.HealthPort, readiness); err != nil {
-		return err
+	healthErr := infra.RunHealthServer(workerCtx, settings.Worker.HealthPort, readiness)
+	cancelWorker(nil)
+	background.Wait()
+	if healthErr != nil {
+		return healthErr
 	}
 	if cause := context.Cause(workerCtx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
+	}
+	if err := workerCtx.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return err
 	}
 	return nil
 }
