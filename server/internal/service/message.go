@@ -387,6 +387,9 @@ func (s *Message) scheduleAutoReply(ctx context.Context, account model.Account, 
 		sameGoofishUser(item.SenderUserID, account.ExternalUserID) {
 		return nil
 	}
+	if requiresLiveXianyuData(item.Content) {
+		return nil
+	}
 	var setting struct {
 		ProductID         uint // ProductID 是消息关联的本地商品 ID。
 		VirtualProduct    bool // VirtualProduct 决定是否允许默认回复。

@@ -104,6 +104,34 @@ func TestSuggestReplyRoutesLiveQuestionsAwayFromStaticRAG(t *testing.T) {
 	require.False(t, searchCalled)
 }
 
+func TestAutoReplySkipsLiveDataQuestions(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(
+		&model.Account{}, &model.Product{}, &model.ProductSetting{}, &model.ReplyRule{}, &model.ReplyContent{},
+		&model.Message{}, &model.ConversationTakeover{}, &model.ReplyTask{},
+	))
+	account := model.Account{OwnerID: 10, ExternalUserID: "seller-1", Label: "客服账号", Status: "ready", Enabled: true}
+	require.NoError(t, db.Create(&account).Error)
+	product := model.Product{OwnerID: 10, AccountID: account.ID, ExternalProductID: "item-live", Title: "商品"}
+	require.NoError(t, db.Create(&product).Error)
+	require.NoError(t, db.Create(&model.ProductSetting{ProductID: product.ID, AutoReplyEnabled: true}).Error)
+	rules := &ReplyRule{db: db}
+	require.NoError(t, rules.Save(t.Context(), 10, xyRequest.SaveReplyRule{
+		ProductID: product.ID, Type: model.ReplyRuleFuzzy, Keyword: "库存", Content: "可能有货", Enabled: true,
+	}))
+	incoming := model.Message{
+		OwnerID: 10, AccountID: account.ID, PNMID: "live-stock", SessionID: "session-live", ContentType: 1,
+		Content: "这个商品还有库存吗？", SenderUserID: "buyer-1", ExternalProductID: "item-live", Direction: "inbound", Source: "remote",
+	}
+	service := &Message{db: db, sender: &fakeTextSender{}, rules: rules}
+
+	require.NoError(t, service.scheduleAutoReply(t.Context(), account, incoming))
+	var taskCount int64
+	require.NoError(t, db.Model(&model.ReplyTask{}).Count(&taskCount).Error)
+	require.Zero(t, taskCount)
+}
+
 // TestMessageHandleIsIdempotentAndOwnerIsolated 验证对应测试场景。
 func TestMessageHandleIsIdempotentAndOwnerIsolated(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
