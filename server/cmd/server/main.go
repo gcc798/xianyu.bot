@@ -53,6 +53,20 @@ func run() error {
 	if err := infra.MigratePostgres(ctx, db); err != nil {
 		return fmt.Errorf("migrate PostgreSQL: %w", err)
 	}
+	vectorStore, closeVectorStore, err := infra.OpenVectorStore(ctx, settings.Vector, db)
+	if err != nil {
+		return fmt.Errorf("initialize VectorStore: %w", err)
+	}
+	defer func() {
+		closeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := closeVectorStore(closeContext); err != nil {
+			zap.L().Error("关闭 VectorStore 失败", zap.Error(err))
+		}
+	}()
+	if err := vectorStore.Health(ctx); err != nil {
+		return fmt.Errorf("VectorStore became unhealthy during startup: %w", err)
+	}
 	mailSender := mail.NewSender(settings.Email)
 	var sendMail func(string, string) error
 	if settings.Email.To != "" {
@@ -60,7 +74,10 @@ func run() error {
 			return mailSender.Send(settings.Email.To, subject, body)
 		}
 	}
-	svc := service.New(ctx, db, sendMail)
+	svc := service.New(ctx, db, sendMail, service.RAGKnowledgeSettings{
+		Provider: settings.Vector.Provider, EmbeddingModel: settings.Embedding.Model, Dimensions: settings.Embedding.Dimensions,
+		VectorStore: vectorStore, Embedding: settings.Embedding,
+	})
 	if err := agent.Initialize(ctx, db); err != nil {
 		return fmt.Errorf("initialize Agent: %w", err)
 	}

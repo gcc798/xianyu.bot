@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 
+	"github.com/gcc798/xianyu.bot/internal/config"
+	"github.com/gcc798/xianyu.bot/internal/rag"
 	"gorm.io/gorm"
 )
 
@@ -26,10 +28,20 @@ type Service struct {
 	BusinessEvent    *BusinessEvent           // BusinessEvent 记录业务审计事件。
 	TelegramAPI      *TelegramAPIConfig       // TelegramAPI 管理 Telegram 应用凭据。
 	RAGTask          *RAGTask                 // RAGTask 管理知识构建任务状态、取消和显式重试。
+	RAGKnowledge     *RAGKnowledge            // RAGKnowledge 管理知识库、来源和构建请求。
+}
+
+// RAGKnowledgeSettings 固定用户提交来源时使用的索引 Provider 与 Embedding 模型。
+type RAGKnowledgeSettings struct {
+	Provider       string           // Provider 是当前启用的 VectorStore。
+	EmbeddingModel string           // EmbeddingModel 是 Worker 固定使用的模型名。
+	Dimensions     int              // Dimensions 是模型输出向量维度。
+	VectorStore    rag.VectorStore  // VectorStore 执行经授权的 Dense Search。
+	Embedding      config.Embedding // Embedding 固定查询使用的兼容 API 和模型快照。
 }
 
 // New 组装共享同一数据库和根上下文的全部业务服务。
-func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, string) error) *Service {
+func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, string) error, ragSettings ...RAGKnowledgeSettings) *Service {
 	root := contextOrBackground(ctx)
 	events := NewBusinessEvent(db)
 	accounts := NewAccount(db, events)
@@ -47,14 +59,19 @@ func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, st
 	messages.sender = webSocket
 	orders.sender = webSocket
 	webSocket.delivery = deliveries
+	var knowledgeSettings RAGKnowledgeSettings
+	if len(ragSettings) > 0 {
+		knowledgeSettings = ragSettings[0]
+	}
 	return &Service{
 		User:       NewUserService(db),
 		Dictionary: NewDictionaryService(db), DictionaryDetail: NewDictionaryDetailService(db), LoginLog: NewLoginLogService(db),
 		Status: NewStatus(db), Account: accounts, Product: products, ReplyRule: rules, DeliveryRule: deliveryRules,
 		Delivery: deliveries, Relist: relists, Order: orders, Message: messages,
 		QRLogin: NewQRLogin(root, accounts), WebSocket: webSocket, BusinessEvent: events,
-		TelegramAPI: NewTelegramAPIConfig(db),
-		RAGTask:     NewRAGTask(db),
+		TelegramAPI:  NewTelegramAPIConfig(db),
+		RAGTask:      NewRAGTask(db),
+		RAGKnowledge: NewRAGKnowledge(db, knowledgeSettings),
 	}
 }
 

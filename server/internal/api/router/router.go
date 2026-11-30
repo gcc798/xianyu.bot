@@ -25,6 +25,7 @@ type Router struct {
 	Resource         *ResourceRouter          // Resource 注册资源路由。
 	AgentSession     *AgentSessionRouter      // AgentSession 注册 Agent 会话路由。
 	RAGTask          *RAGTaskRouter           // RAGTask 注册知识构建任务管理路由。
+	RAGKnowledge     *RAGKnowledgeRouter      // RAGKnowledge 注册知识库管理路由。
 }
 
 // New 创建路由模块集合。
@@ -51,5 +52,6 @@ func New(api *api.API) *Router {
 		Resource:         NewResourceRouter(api),
 		AgentSession:     NewAgentSessionRouter(api),
 		RAGTask:          NewRAGTaskRouter(api),
+		RAGKnowledge:     NewRAGKnowledgeRouter(api),
 	}
 }

@@ -45,6 +45,15 @@ func run() (runErr error) {
 	if err := infra.MigratePostgres(ctx, db); err != nil {
 		return fmt.Errorf("迁移 PostgreSQL: %w", err)
 	}
+	vectorStore, closeVectorStore, err := infra.OpenVectorStore(ctx, settings.Vector, db)
+	if err != nil {
+		return fmt.Errorf("初始化 VectorStore: %w", err)
+	}
+	defer func() {
+		closeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		runErr = errors.Join(runErr, closeVectorStore(closeContext))
+	}()
 	sqlDB, err := db.DB()
 	if err != nil {
 		return fmt.Errorf("读取 PostgreSQL 连接池: %w", err)
@@ -69,6 +78,10 @@ func run() (runErr error) {
 	}
 	workerID := hostname + "-" + uuid.NewString()
 	taskStore := infra.NewRAGTaskStore(db)
+	pipeline, err := infra.NewRAGBuildPipeline(db, vectorStore, taskStore, settings.Embedding)
+	if err != nil {
+		return fmt.Errorf("初始化 RAG 构建 Pipeline: %w", err)
+	}
 
 	readiness := func(checkCtx context.Context) error {
 		if err := sqlDB.PingContext(checkCtx); err != nil {
@@ -77,7 +90,7 @@ func run() (runErr error) {
 		if err := broker.Health(checkCtx); err != nil {
 			return err
 		}
-		return nil
+		return vectorStore.Health(checkCtx)
 	}
 	workerCtx, cancelWorker := context.WithCancelCause(ctx)
 	var background sync.WaitGroup
@@ -97,6 +110,16 @@ func run() (runErr error) {
 		interval := time.Duration(settings.Worker.RecoveryIntervalSeconds) * time.Second
 		if err := infra.RunBuildTaskRecovery(workerCtx, taskStore, interval); err != nil {
 			cancelWorker(fmt.Errorf("运行 RAG 任务恢复: %w", err))
+		}
+	})
+	background.Go(func() {
+		if err := infra.RunRAGArtifactCleanup(workerCtx, db, vectorStore, time.Hour); err != nil {
+			cancelWorker(fmt.Errorf("运行 RAG 旧产物清理: %w", err))
+		}
+	})
+	background.Go(func() {
+		if err := infra.ConsumeBuildTasks(workerCtx, taskStore, broker, settings.Worker, workerID, pipeline.ExecuteBuildTask); err != nil {
+			cancelWorker(fmt.Errorf("运行 RAG 构建 Consumer: %w", err))
 		}
 	})
 	zap.L().Info("RAG Worker 启动")

@@ -38,59 +38,79 @@ func (s *RAGTaskStore) CreateBuildTask(ctx context.Context, request rag.CreateBu
 	if err := request.Validate(); err != nil {
 		return rag.BuildTask{}, false, err
 	}
-
 	var task rag.BuildTask
 	created := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Exec(`INSERT INTO rag_build_tasks (
-			owner_id, document_version_id, retry_of_task_id, index_version_id, pipeline_version, idempotency_key,
-			status, stage, progress, max_attempts
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
-		ON CONFLICT (idempotency_key) DO NOTHING`,
-			request.OwnerID, request.DocumentVersionID, request.RetryOfTaskID, request.IndexVersionID, request.PipelineVersion,
-			request.IdempotencyKey, rag.BuildQueued, request.MaxAttempts,
-		)
-		if result.Error != nil {
-			return fmt.Errorf("创建 RAG 构建任务: %w", result.Error)
-		}
-		created = result.RowsAffected == 1
-		if err := tx.Raw(`SELECT * FROM rag_build_tasks WHERE idempotency_key = ?`, request.IdempotencyKey).Scan(&task).Error; err != nil {
-			return fmt.Errorf("读取 RAG 构建任务: %w", err)
-		}
-		if task.ID == 0 {
-			return errors.New("RAG 构建任务创建后不可见")
-		}
-		if !created {
-			if task.OwnerID != request.OwnerID || task.DocumentVersionID != request.DocumentVersionID ||
-				!sameOptionalInt64(task.RetryOfTaskID, request.RetryOfTaskID) ||
-				task.IndexVersionID != request.IndexVersionID ||
-				task.PipelineVersion != request.PipelineVersion || task.MaxAttempts != request.MaxAttempts {
-				return fmt.Errorf("%w: 构建任务幂等键已用于不同请求", rag.ErrInvalidRequest)
-			}
-			return nil
-		}
-
-		payload, err := rag.EncodeBuildTaskMessage(task)
-		if err != nil {
-			return err
-		}
-		outboxKey := "build-task:" + strconv.FormatInt(task.ID, 10) + ":v1"
-		result = tx.Exec(`INSERT INTO rag_outbox (
-			idempotency_key, aggregate_type, aggregate_id, event_type, schema_version,
-			routing_key, payload, status
-		) VALUES (?, 'build_task', ?, ?, ?, ?, ?::jsonb, ?)`,
-			outboxKey, strconv.FormatInt(task.ID, 10), rag.BuildTaskEventV1, rag.BuildTaskSchemaV1,
-			RAGBuildRoutingKey, string(payload), outboxPending,
-		)
-		if result.Error != nil {
-			return fmt.Errorf("创建 RAG Outbox: %w", result.Error)
-		}
-		return nil
+		var err error
+		task, created, err = createBuildTaskInTransaction(ctx, tx, request)
+		return err
 	})
 	if err != nil {
 		return rag.BuildTask{}, false, err
 	}
 	return task, created, nil
+}
+
+// CreateBuildTaskInTransaction 在调用方事务中创建任务和 Outbox，用于与文档版本原子提交。
+func (s *RAGTaskStore) CreateBuildTaskInTransaction(
+	ctx context.Context,
+	tx *gorm.DB,
+	request rag.CreateBuildTaskRequest,
+) (rag.BuildTask, bool, error) {
+	if s == nil || tx == nil || s.db == nil {
+		return rag.BuildTask{}, false, errors.New("RAG 任务存储或事务未初始化")
+	}
+	if err := request.Validate(); err != nil {
+		return rag.BuildTask{}, false, err
+	}
+	return createBuildTaskInTransaction(ctx, tx.WithContext(ctx), request)
+}
+
+func createBuildTaskInTransaction(ctx context.Context, tx *gorm.DB, request rag.CreateBuildTaskRequest) (rag.BuildTask, bool, error) {
+	var task rag.BuildTask
+	result := tx.Exec(`INSERT INTO rag_build_tasks (
+			owner_id, document_version_id, retry_of_task_id, index_version_id, pipeline_version, idempotency_key,
+			status, stage, progress, max_attempts
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
+		ON CONFLICT (idempotency_key) DO NOTHING`,
+		request.OwnerID, request.DocumentVersionID, request.RetryOfTaskID, request.IndexVersionID, request.PipelineVersion,
+		request.IdempotencyKey, rag.BuildQueued, request.MaxAttempts,
+	)
+	if result.Error != nil {
+		return rag.BuildTask{}, false, fmt.Errorf("创建 RAG 构建任务: %w", result.Error)
+	}
+	created := result.RowsAffected == 1
+	if err := tx.Raw(`SELECT * FROM rag_build_tasks WHERE idempotency_key = ?`, request.IdempotencyKey).Scan(&task).Error; err != nil {
+		return rag.BuildTask{}, false, fmt.Errorf("读取 RAG 构建任务: %w", err)
+	}
+	if task.ID == 0 {
+		return rag.BuildTask{}, false, errors.New("RAG 构建任务创建后不可见")
+	}
+	if !created {
+		if task.OwnerID != request.OwnerID || task.DocumentVersionID != request.DocumentVersionID ||
+			!sameOptionalInt64(task.RetryOfTaskID, request.RetryOfTaskID) || task.IndexVersionID != request.IndexVersionID ||
+			task.PipelineVersion != request.PipelineVersion || task.MaxAttempts != request.MaxAttempts {
+			return rag.BuildTask{}, false, fmt.Errorf("%w: 构建任务幂等键已用于不同请求", rag.ErrInvalidRequest)
+		}
+		return task, false, nil
+	}
+
+	payload, err := rag.EncodeBuildTaskMessage(task)
+	if err != nil {
+		return rag.BuildTask{}, false, err
+	}
+	outboxKey := "build-task:" + strconv.FormatInt(task.ID, 10) + ":v1"
+	result = tx.Exec(`INSERT INTO rag_outbox (
+			idempotency_key, aggregate_type, aggregate_id, event_type, schema_version,
+			routing_key, payload, status
+		) VALUES (?, 'build_task', ?, ?, ?, ?, ?::jsonb, ?)`,
+		outboxKey, strconv.FormatInt(task.ID, 10), rag.BuildTaskEventV1, rag.BuildTaskSchemaV1,
+		RAGBuildRoutingKey, string(payload), outboxPending,
+	)
+	if result.Error != nil {
+		return rag.BuildTask{}, false, fmt.Errorf("创建 RAG Outbox: %w", result.Error)
+	}
+	return task, true, nil
 }
 
 // ClaimOutbox 使用 SKIP LOCKED 批量领取到期事件，允许多个 Worker 无阻塞竞争。
@@ -207,6 +227,32 @@ func (s *RAGTaskStore) HeartbeatBuildTask(ctx context.Context, taskID int64, own
 	var task rag.BuildTask
 	if err := heartbeatDB.WithContext(ctx).Raw(`SELECT * FROM rag_build_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
 		return fmt.Errorf("确认 RAG 构建任务取消状态: %w", err)
+	}
+	if task.ID != 0 && task.Status == rag.BuildRunning && task.LeaseOwner == owner && task.CancelRequested {
+		return rag.ErrTaskCancellationRequested
+	}
+	return rag.ErrTaskLeaseLost
+}
+
+// UpdateBuildTaskProgress 仅由有效租约持有者推进阶段，取消或租约失效时停止 Pipeline。
+func (s *RAGTaskStore) UpdateBuildTaskProgress(ctx context.Context, taskID int64, owner, stage string, progress int) error {
+	if taskID <= 0 || strings.TrimSpace(owner) == "" || strings.TrimSpace(stage) == "" || progress < 0 || progress > 99 {
+		return rag.ErrInvalidRequest
+	}
+	result := s.db.WithContext(ctx).Exec(`UPDATE rag_build_tasks
+		SET stage = ?, progress = GREATEST(progress, ?), updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND status = ? AND lease_owner = ? AND lease_expires_at > CURRENT_TIMESTAMP AND cancel_requested = FALSE`,
+		stage, progress, taskID, rag.BuildRunning, owner,
+	)
+	if result.Error != nil {
+		return fmt.Errorf("更新 RAG 构建进度: %w", result.Error)
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	var task rag.BuildTask
+	if err := s.db.WithContext(ctx).Raw(`SELECT * FROM rag_build_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
+		return fmt.Errorf("确认 RAG 构建进度权限: %w", err)
 	}
 	if task.ID != 0 && task.Status == rag.BuildRunning && task.LeaseOwner == owner && task.CancelRequested {
 		return rag.ErrTaskCancellationRequested

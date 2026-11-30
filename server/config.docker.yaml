@@ -49,6 +49,19 @@ worker:
   recovery-interval-seconds: 15
   outbox-max-backoff-seconds: 30
 
+vector-store:
+  provider: pgvector
+  milvus-address: milvus-standalone:19530
+  milvus-api-key: ""
+
+embedding:
+  base-url: http://host.docker.internal:11434/v1
+  api-key: ""
+  model: qwen3-embedding:0.6b
+  dimensions: 1024
+  batch-size: 32
+  timeout-seconds: 60
+
 postgres:
   host: postgres
   port: "5432"
