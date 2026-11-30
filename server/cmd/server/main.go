@@ -105,6 +105,9 @@ func run() error {
 	if err := localTools.Register(agenttool.NewCurrentTime()); err != nil {
 		return fmt.Errorf("register current time Agent tool: %w", err)
 	}
+	if err := localTools.Register(agenttool.NewRAGSearch(svc.RAGKnowledge.Search)); err != nil {
+		return fmt.Errorf("register RAG search Agent tool: %w", err)
+	}
 	if err := xianyutool.Register(localTools, svc.Account, svc.Product, svc.Order, svc.Message, svc.Delivery, svc.ReplyRule, svc.DeliveryRule, svc.BusinessEvent, svc.Relist); err != nil {
 		return fmt.Errorf("register Xianyu Agent tools: %w", err)
 	}

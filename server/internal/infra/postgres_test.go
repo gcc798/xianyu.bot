@@ -32,7 +32,7 @@ func TestMigratePostgresInitializesEmptyDatabase(t *testing.T) {
 
 	var version int64
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611290011), version)
+	require.Equal(t, int64(202611300015), version)
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[
 		'agent_config', 'agent_events', 'agent_messages', 'agent_run_tools', 'agent_runs', 'agent_sessions', 'agent_models',
@@ -90,7 +90,7 @@ func TestMigratePostgresRenamesLegacyDomainTables(t *testing.T) {
 	require.Equal(t, int64(202611200009), version, "upgrade DSN must contain the legacy schema")
 	require.NoError(t, MigratePostgres(t.Context(), db))
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611290011), version)
+	require.Equal(t, int64(202611300015), version)
 
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[

@@ -117,3 +117,20 @@ func TestDenseSearchValidate(t *testing.T) {
 	authorizationOverride.Filters = []MetadataFilter{{Key: "owner_id", Values: []string{"2"}}}
 	require.Error(t, authorizationOverride.Validate())
 }
+
+func TestBuildContextDeduplicatesAndRespectsBudget(t *testing.T) {
+	metadata := ChunkMetadata{OwnerID: 1, KnowledgeBaseID: 2, DocumentID: 3, DocumentVersionID: 4,
+		IndexVersionID: "index-v1", Scope: ScopeAccount, SourceURI: "rag://documents/3", Position: 0}
+	hits := []SearchHit{
+		{Document: &schema.Document{ID: "chunk-1", Content: "退换货规则", MetaData: map[string]any{"title": "售后规则"}}, Metadata: metadata, Score: 0.9},
+		{Document: &schema.Document{ID: "chunk-1", Content: "重复证据"}, Metadata: metadata, Score: 0.8},
+		{Document: &schema.Document{ID: "chunk-2", Content: "物流时效"}, Metadata: metadata, Score: 0.7},
+	}
+
+	result := BuildContext(hits, 5)
+	require.Len(t, result, 1)
+	require.Equal(t, "售后规则", result[0].Title)
+	require.Equal(t, "rag://documents/3", result[0].SourceURI)
+	require.Equal(t, "chunk-1", result[0].ChunkID)
+	require.Empty(t, BuildContext(hits, 0))
+}

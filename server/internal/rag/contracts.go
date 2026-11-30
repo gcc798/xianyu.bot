@@ -276,6 +276,66 @@ type SearchHit struct {
 	Score    float64          // Score 越大表示相关性越高，由 Provider 适配器归一化。
 }
 
+// BuildContext 按候选顺序构造去重证据，并以保守估算限制上下文长度。
+func BuildContext(hits []SearchHit, tokenBudget int) []Evidence {
+	if tokenBudget <= 0 {
+		return nil
+	}
+	evidence := make([]Evidence, 0, len(hits))
+	seen := make(map[string]struct{}, len(hits))
+	usedTokens := 0
+	for _, hit := range hits {
+		if hit.Document == nil || strings.TrimSpace(hit.Document.Content) == "" {
+			continue
+		}
+		if _, exists := seen[hit.Document.ID]; exists {
+			continue
+		}
+		tokens := estimateContextTokens(hit.Document.Content)
+		if tokens > tokenBudget-usedTokens {
+			continue
+		}
+		seen[hit.Document.ID] = struct{}{}
+		usedTokens += tokens
+		title, _ := hit.Document.MetaData["title"].(string)
+		evidence = append(evidence, Evidence{
+			ChunkID: hit.Document.ID, Content: hit.Document.Content, Title: title,
+			SourceURI: hit.Metadata.SourceURI, Score: hit.Score,
+			Source: EvidenceSource{Scope: hit.Metadata.Scope, KnowledgeBaseID: hit.Metadata.KnowledgeBaseID,
+				DocumentID: hit.Metadata.DocumentID, DocumentVersionID: hit.Metadata.DocumentVersionID,
+				IndexVersionID: hit.Metadata.IndexVersionID, Position: hit.Metadata.Position},
+		})
+	}
+	return evidence
+}
+
+func estimateContextTokens(content string) int {
+	// 中文字符通常接近一个 token；拉丁文本按常见子词比例保守估算。
+	tokens, latinRunes := 0, 0
+	for _, char := range content {
+		if char <= 0x7f {
+			if char == ' ' || char == '\n' || char == '\t' {
+				if latinRunes > 0 {
+					tokens += (latinRunes + 3) / 4
+					latinRunes = 0
+				}
+				continue
+			}
+			latinRunes++
+			continue
+		}
+		if latinRunes > 0 {
+			tokens += (latinRunes + 3) / 4
+			latinRunes = 0
+		}
+		tokens++
+	}
+	if latinRunes > 0 {
+		tokens += (latinRunes + 3) / 4
+	}
+	return max(tokens, 1)
+}
+
 // VectorStore 隔离 pgvector 与 Milvus 的物理索引和检索协议。
 // Count 用于发布前完整性校验，DeleteIndex 只删除指定不可变版本。
 // 实现必须包装本包定义的索引和 Provider 错误，使任务层无需匹配错误文本即可决定重建或重试。
@@ -326,10 +386,22 @@ type ContextBudget struct {
 
 // Evidence 是 Context Builder 输出的可追溯证据。
 type Evidence struct {
-	ChunkID string        // ChunkID 是证据对应的稳定 Chunk 标识。
-	Content string        // Content 是经过预算裁剪的证据文本。
-	Score   float64       // Score 是融合或重排后的最终分数。
-	Source  ChunkMetadata // Source 保存文档版本和来源位置。
+	ChunkID   string         `json:"chunkId"`   // ChunkID 是证据对应的稳定 Chunk 标识。
+	Content   string         `json:"content"`   // Content 是经过预算裁剪的证据文本。
+	Title     string         `json:"title"`     // Title 是来源标题。
+	SourceURI string         `json:"sourceUri"` // SourceURI 是可追溯来源。
+	Score     float64        `json:"score"`     // Score 是融合或重排后的最终分数。
+	Source    EvidenceSource `json:"source"`    // Source 只公开证据追溯所需字段。
+}
+
+// EvidenceSource 保存来源定位，不暴露租户授权元数据。
+type EvidenceSource struct {
+	Scope             ScopeType `json:"scope"`
+	KnowledgeBaseID   uint      `json:"knowledgeBaseId"`
+	DocumentID        uint      `json:"documentId"`
+	DocumentVersionID uint      `json:"documentVersionId"`
+	IndexVersionID    string    `json:"indexVersionId"`
+	Position          int       `json:"position"`
 }
 
 // BuiltContext 是供模型使用的上下文和独立证据列表。
