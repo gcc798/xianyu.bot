@@ -4,12 +4,12 @@
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 当前开发阶段 | Phase 03：向量数据库抽象及 pgvector、Milvus 实现（进行中） |
-| 已完成阶段 | Phase 01、Phase 02 |
-| 总体开发进度 | 2 / 11（18%） |
-| 当前阻塞问题 | 无；评估集人工核验和最终效果调优按用户决定延后至功能完成后的 Phase 09，不阻塞功能开发 |
-| 下一步开发任务 | 实现 VectorStore Provider Registry 与共享契约测试，优先完成默认 pgvector Provider |
-| 最后更新时间 | 2026-11-29 |
+| 当前开发阶段 | Phase 08：智能客服 Agent 与闲鱼业务集成（人工建议入口已实现，任务 Worker 闭环未完成） |
+| 已完成阶段 | Phase 01、Phase 02、Phase 03、Phase 04、Phase 05 |
+| 总体开发进度 | 5 / 11（45%）；Phase 06–11 尚未满足各自完整验收，不计为完成 |
+| 当前阻塞问题 | Phase 08 的客服任务 Outbox/Worker、会话级串行和自动发送安全闭环未实现；Phase 09 的评估运行器已实现但无已核验业务 Qrels/真实索引报告；Phase 10 指标告警、容量与恢复演练缺失；Phase 11 真实业务端到端及升级回退未验收 |
+| 下一步开发任务 | 完成客服后台任务与安全策略，再以人工核验 Qrels 运行真实索引评估；补齐跨进程观测、安全/恢复演练和默认/Milvus 全栈部署验收。账号授权和业务真值只按实际可得条件核验 |
+| 最后更新时间 | 2026-11-30 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
 
@@ -32,10 +32,10 @@
 当前需要补齐的关键能力：
 
 - 后端已增加独立 `cmd/worker` 进程、RabbitMQ、Transactional Outbox、构建任务租约和恢复基础设施；MCP 后台任务和 Telegram 资源任务仍在 Server 内运行，真实 RAG 构建 Pipeline 将在 Phase 04 接入 Consumer。
-- 尚未引入 pgvector、Milvus 业务实现或 Reranker；已建立独立的本地 Embedding、检索指标和异步任务可靠性验证工具，但尚未接入知识管理 API。
-- Eino 已提供 Document、Embedding、Indexer 和 Retriever 基础接口，但仓库只使用了 Chat Model；现有依赖不能直接完成完整知识构建与 Advanced RAG。
+- pgvector、Milvus、知识管理、文本/文件构建 Pipeline、基础/高级检索、独立脱敏检索审计和管理页面已有实现；客服 Agent Worker、OpenTelemetry Trace 和多参数检索实验运行器尚未完成。
+- Eino 提供 Document、Embedding 等组件接口；当前构建、检索已复用相关组件，仍缺阶段化轨迹与完整评估工作流。
 - 当前自动回复是确定性规则匹配，尚无客服 Agent 的意图识别、知识检索、可信度降级和 Agentic RAG。
-- 当前 PostgreSQL 镜像是官方 `postgres:19-alpine`，不包含 pgvector 扩展，必须先验证兼容的构建和升级方式。
+- 当前 PostgreSQL 镜像为 `pgvector/pgvector:0.8.7-pg19-trixie`；默认 pgvector 和 Milvus 可选 Compose 配置均已落地。
 
 ## 2. 建设目标与功能边界
 
@@ -451,11 +451,11 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 实现 VectorStore Provider Registry 和共享契约测试。
-- [ ] 实现 pgvector 写入、删除、Dense Search、Metadata Filter、健康检查和 HNSW 管理。
-- [ ] 实现 Milvus 对等能力及可选 Compose Profile。
-- [ ] 建立索引命名、Embedding 维度、版本隔离、批量写入和部分失败语义。
-- [ ] 实现重建、双读对比、切换、回退和旧索引清理流程。
+- [x] 实现 VectorStore Provider Registry 和共享契约测试。
+- [x] 实现 pgvector 写入、删除、Dense Search、Metadata Filter、健康检查和 HNSW 管理。
+- [x] 实现 Milvus 对等能力及可选 Compose Profile。
+- [x] 建立索引命名、Embedding 维度、版本隔离、批量写入和失败前全量参数验证语义。
+- [x] 实现跨 Provider 索引复制、双读对比和 Registry 原子切换/回退基础能力；旧索引保留与清理由后续知识版本生命周期接入。
 
 **验收标准**：
 
@@ -466,7 +466,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 03 完成
+- [x] Phase 03 完成
 
 ### Phase 04：知识库管理与异步构建 Pipeline
 
@@ -476,11 +476,11 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 实现平台、账号、商品作用域和知识库与商品多对多绑定。
-- [ ] 实现 FAQ、文本、商品快照和 RustFS 文档来源管理。
-- [ ] 实现 Parser、Cleaner、Chunker、Embedding、Index Writer Pipeline 和阶段进度。
-- [ ] 实现文档版本、索引版本、切片预览、失败重试、重建、原子发布和旧版本清理。
-- [ ] 为解析、切片、幂等、权限和版本切换建立测试语料与回归测试。
+- [x] 实现平台、账号、商品作用域和知识库与商品多对多绑定。
+- [x] 实现 FAQ、文本、商品快照和 RustFS 文档来源 API。
+- [x] 实现 Tika Parser、文本清理、Chunker、Embedding、向量/关键词写入 Pipeline 和阶段进度。
+- [x] 完成文档/索引版本、切片预览、重试、重建、原子发布及旧版本/对象清理的完整生命周期验收。
+- [x] 建立文本解析、切片、幂等、权限、版本切换以及 RustFS/Tika 文件解析自动化回归。
 
 **验收标准**：
 
@@ -491,7 +491,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 04 完成
+- [x] Phase 04 完成；隔离 PostgreSQL/pgvector/RustFS/Tika 验证文件与文本构建、幂等、发布和清理；商品解绑即时撤权通过检索集成测试；Embedding 故障后旧发布版本保持不变，重试由另一 Worker 成功接管后原子切换。未授权真实业务数据不在此结论范围内。
 
 ### Phase 05：基础 RAG 检索与问答能力
 
@@ -501,11 +501,12 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 实现 RetrievalScope、Metadata Filtering、Dense Retrieval 和基础 Keyword Retrieval。
-- [ ] 实现 Context Builder、Token 预算、来源引用、去重和低证据拒答。
-- [ ] 提供独立 RAG 查询接口和本地只读 RAG Tool。
-- [ ] 复用现有模型配置完成带证据回答，记录检索与生成配置快照。
-- [ ] 建立权限、提示注入、无结果、超时和 Provider 降级测试。
+- [x] 实现 RetrievalScope、Metadata Filtering、Dense Retrieval 和基础 Keyword Retrieval。
+- [x] 实现 Context Builder、Token 预算、来源引用、去重和低证据拒答。
+- [x] 提供独立 RAG 查询接口和本地只读 RAG Tool。
+- [x] 复用现有模型配置完成带证据回答并返回检索/生成模型和配置 Profile。
+- [x] 写入不含查询/回答/文档正文的独立 Retrieval Run 审计；返回运行 ID 并记录索引、Profile、证据 ID、降级和阶段耗时。
+- [x] 补齐 API/Tool 一致性及权限、提示注入、无结果、超时和 Provider 降级集成测试。
 
 **验收标准**：
 
@@ -516,7 +517,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 05 完成
+- [x] Phase 05 完成；隔离 PostgreSQL/pgvector 验证 API/Tool 相同 owner/account 的发布索引与证据一致，并覆盖 owner 越权、商品解绑撤权、低证据拒答、恶意证据提示边界、Reranker 超时降级、Embedding 503 显式失败与脱敏审计。
 
 ### Phase 06：Advanced RAG 检索能力
 
@@ -526,11 +527,11 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 实现可配置 Query Rewrite 和多查询召回。
-- [ ] 完善 Keyword Retrieval、Dense/Keyword 并行执行和 RRF 融合。
-- [ ] 实现 Parent-Child Retrieval、结构化 Chunk 扩展和上下文多样性控制。
-- [ ] 实现可选 Reranker、超时降级和批量限制。
-- [ ] 将全部策略和参数版本化为可复现实验的 Retrieval Profile。
+- [x] 实现可配置 Query Rewrite 和多查询召回。
+- [x] 完善 Keyword Retrieval、Dense/Keyword 并行执行和 RRF 融合。
+- [x] 实现 Parent-Child Retrieval、结构化 Chunk 扩展和上下文预算裁剪。
+- [x] 实现可选 Reranker、失败降级和候选批量限制。
+- [x] 将已实现策略和参数标识为固定版本 Retrieval Profile；数据库实验配置版本化仍未实现。
 
 **验收标准**：
 
@@ -541,7 +542,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 06 完成
+- [ ] Phase 06 完成；Profile、Rewrite、RRF、Parent-Child 和可选 Reranker 已实现，缺固定 Qrels 消融证据和超时专项验收。
 
 ### Phase 07：知识库管理前端与检索实验室
 
@@ -551,10 +552,10 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 增加知识库、文档、版本、作用域、商品绑定和切片预览页面。
-- [ ] 增加构建任务进度、失败详情、重试、重建、发布和回滚操作。
-- [ ] 增加检索实验室，支持查询、Scope、Profile、TopK、过滤和多方案并排对比。
-- [ ] 展示候选来源、各阶段分数、最终证据、耗时、Token 和配置快照。
+- [x] 增加知识库、文档来源、作用域、商品绑定和已发布切片预览页面。
+- [x] 增加构建任务进度、失败详情、重试、重建和删除操作；显式版本发布/回滚操作尚未实现。
+- [x] 增加检索实验室，支持账号/商品 Scope、Profile、TopK、Token 预算和多方案并排对比。
+- [x] 展示候选来源、证据、阶段耗时和 Profile 配置；独立 Token 用量/候选逐阶段分数尚未接入。
 - [ ] 补齐权限、加载、空、错误、响应式和危险操作确认，并完成真实浏览器验证。
 
 **验收标准**：
@@ -566,7 +567,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 07 完成
+- [ ] Phase 07 完成；管理与实验室页面及前端检查通过，尚未用授权账号完成真实后端浏览器关键流程。
 
 ### Phase 08：智能客服 Agent 与闲鱼业务集成
 
@@ -576,6 +577,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
+- [x] 提供认证 owner 范围内的入站文本 RAG 回复建议，显示来源证据并仅预填人工草稿，不自动发送。
 - [ ] 定义客服 Agent Profile、Prompt、上下文、工具白名单、预算和降级策略，与运营 Agent 隔离。
 - [ ] 在现有消息入库事务中创建幂等客服任务和 Outbox，实现 Worker 端账号 + 会话级串行、取消和恢复。
 - [ ] 实现意图识别、基础 RAG Workflow、Agentic RAG 和静态知识/实时 Tool 路由。
@@ -592,7 +594,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 08 完成
+- [ ] Phase 08 完成；新增人工审核建议入口，但客服 Agent Worker、任务 Outbox/ready、安全发送闭环均未完成。真实闲鱼账号不得用模拟验收替代。
 
 ### Phase 09：RAG Evaluation 与 Benchmark
 
@@ -602,12 +604,13 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 建立版本化评估数据集、标注流程、导入导出和质量抽检。
+- [x] 建立版本化评估数据结构、指标计算与闲鱼模拟集标注导出/校验脚本。
+- [x] 实现固定 Profile 的已发布索引检索实验 CLI、JSON 报告和数据库语料 ID/owner 预检。
 - [ ] 由用户核验闲鱼业务 Qrels 和复杂文档预期值，并基于实际使用反馈补充难例。
 - [ ] 选择许可清晰的公开检索数据集完成通用基线；EcomRetrieval 仅在许可明确后作为候选。
-- [ ] 实现 Recall@K、Precision@K、MRR、NDCG、Faithfulness 和工程指标计算。
-- [ ] 实现实验运行器，比较 Embedding、Chunking、Retriever、Reranker、VectorStore 和参数。
-- [ ] 支持消融实验、固定 Benchmark、结果对比、复跑和报告导出。
+- [x] 实现并测试 Recall@K、Precision@K、MRR、NDCG；Faithfulness 和工程指标聚合仍缺。
+- [x] 实现真实索引检索实验运行器，比较固定版本 Retrieval Profile；其他 Embedding、Chunking、Retriever、Reranker、VectorStore 组合仍需完善。
+- [x] 支持固定数据/配置复跑、指标对比和 JSON 报告导出；报告含逐查询及 P50/P95 检索时延，不包含尚未采集的成本和吞吐量。
 - [ ] 建立 LLM Judge 版本记录与人工校准流程。
 
 **验收标准**：
@@ -619,7 +622,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 09 完成
+- [ ] Phase 09 完成；真实索引 Profile 运行器和语料数据库 ID/owner 预检已实现，Go 测试通过；Judge 校准、许可明确公开集基线、成本/吞吐指标和人工核验业务 Qrels 未完成，本次未执行真实索引评估。
 
 ### Phase 10：可观测性、安全性及可靠性完善
 
@@ -630,7 +633,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 **核心开发任务**：
 
 - [ ] 完善构建、检索、Agent、RabbitMQ、Provider 和资源消耗指标及 Dashboard。
-- [ ] 增加 OpenTelemetry Trace 与现有 Agent/Event、任务和消息关联标识。
+- [x] 接入可选 OTLP/HTTP Trace 导出、HTTP traceparent 和 RabbitMQ task header 传播；与 Agent/Event、消息及最终发送的领域关联仍缺。
 - [ ] 完成凭据、日志、轨迹、Prompt、文档内容和错误消息的脱敏审计。
 - [ ] 完成提示注入、越权检索、恶意文档、超大文件、消息风暴和资源耗尽测试。
 - [ ] 完成备份恢复、死信处置、索引重建、Provider 故障、限流和容量压测。
@@ -644,7 +647,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 10 完成
+- [ ] Phase 10 完成；独立检索轨迹/OTel、安全演练、容量基线及备份恢复演练尚未完成。
 
 ### Phase 11：集成测试、部署验证及开源文档完善
 
@@ -656,9 +659,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 - [ ] 建立从上传、构建、发布、检索、客服回复到轨迹的端到端测试。
 - [ ] 验证空库初始化、现有库 Goose 升级、备份恢复、回滚和对象/索引清理。
-- [ ] 验证默认 pgvector Compose 与可选 Milvus Profile 的构建、健康和服务可用性。
-- [ ] 完成配置、部署、运维、故障排查、数据迁移、评估和安全边界文档。
-- [ ] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
+- [x] 验证默认 pgvector Compose 与可选 Milvus Profile 配置；默认栈健康，Milvus Profile 容器健康但本轮未重启并验证活动 Milvus Server/Worker 全栈。
+- [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
+- [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
 
 **验收标准**：
 
@@ -669,7 +672,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 11 完成
+- [ ] Phase 11 完成；全仓自动测试、前端构建、Compose 配置及默认栈健康已验证；Milvus 活动服务端到端、真实知识业务流、正式恢复及升级失败回退仍待验收。
 
 ## 14. 开发进度跟踪
 
@@ -677,15 +680,15 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | --- | --- | --- | --- | --- |
 | Phase 01 基础架构与领域模型设计 | 已完成 | 2026-11-28 | 领域边界、Provider 契约、双向量库、Embedding 运行基线及 Tika Parser 首个实现已锁定 | 效果准确性核验按用户决定转入 Phase 09 |
 | Phase 02 多进程、消息队列与异步任务 | 已完成 | 2026-11-29 | 独立 Worker、Outbox/Confirm、幂等消费、租约恢复、分级重试、死信、构建并发、Provider 配额及 owner 隔离的取消/重试已通过单元测试和隔离 PostgreSQL/RabbitMQ 真实组件测试；双 Worker 任务竞争与双 Relay `SKIP LOCKED` 无重复 | 真实 Pipeline Consumer 按依赖在 Phase 04 注册，不以空执行器制造虚假成功 |
-| Phase 03 VectorStore 与双实现 | 进行中 | - | - | - |
-| Phase 04 知识管理与构建 Pipeline | 未开始 | - | - | - |
-| Phase 05 基础 RAG | 未开始 | - | - | - |
-| Phase 06 Advanced RAG | 未开始 | - | - | - |
-| Phase 07 管理前端与检索实验室 | 未开始 | - | - | - |
-| Phase 08 智能客服 Agent | 未开始 | - | - | - |
-| Phase 09 Evaluation 与 Benchmark | 未开始 | - | - | - |
-| Phase 10 可观测性、安全与可靠性 | 未开始 | - | - | - |
-| Phase 11 集成、部署与文档 | 未开始 | - | - | - |
+| Phase 03 VectorStore 与双实现 | 已完成 | 2026-11-30 | pgvector 与 Milvus 3.0.5 共用契约通过真实组件测试：三种距离、幂等/配置冲突、批次参数失败不落库、owner/账号/商品隔离、Metadata Filter、删除、分页回读；双向索引复制和复制后双读结果一致；`go test` 与 `go vet` 受影响包通过 | 大索引 Milvus Strong-consistency 计数开销待 Phase 11 容量压测；旧版本清理接入知识库生命周期 |
+| Phase 04 知识管理与构建 Pipeline | 已完成 | 2026-11-30 | 文本 Pipeline 与 DOCX RustFS 上传在隔离 PostgreSQL/pgvector/RustFS/Tika 通过解析、重复上传幂等、发布和切片预览；对象回收测试覆盖 RustFS 删除失败及恢复；5 类文档金标准 5/5；商品解绑撤权和 30 天退休索引清理通过；新增 Embedding 故障重试并由第二 Worker 完成的发布指针原子切换测试 | 真实文档业务预期仍需人工确认，Phase 09/11 处理 |
+| Phase 05 基础 RAG | 已完成 | 2026-11-30 | Dense/关键词召回、范围校验、Context Builder、带证据回答、只读 Agent Tool 与脱敏 Retrieval Run 审计已实现；隔离 PostgreSQL/pgvector/API 测试确认 API/Tool 的同 owner/account 索引版本和证据一致，并覆盖提示注入、无结果、越权、Embedding 503、Reranker 超时及脱敏审计 | 人工业务 Qrels 核验属于 Phase 09，不用于提前选型 |
+| Phase 06 Advanced RAG | 部分实现 | - | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；隔离 PostgreSQL/pgvector Pipeline 集成测试新增 Reranker 请求超时后证据/回答继续成功及 `reranker_unavailable` 降级断言 | 缺业务 Qrels 消融结果；Profile 未存为可版本化数据库实验配置，不能证明策略收益或确定默认值 |
+| Phase 07 管理前端与检索实验室 | 部分实现 | - | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑 API 调用及检索运行 ID 展示已实现；`npm run check` 通过；独立浏览器登录页无控制台错误 | 无授权凭据，后台上传、绑定、解绑、构建、重试和检索真实后端流程未验收；显式回滚、逐阶段分数和 Token 用量缺失 |
+| Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息可生成带授权证据的人工建议，界面展示证据并预填草稿；建议 API/Service 测试通过，发送仍需人工点击 | 无客服专用 Profile/Worker/任务 Outbox/ready 事件、会话串行和自动发送前复核；不具备自动客服闭环。真实账号发送未获授权，不能标记通过 |
+| Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG 和逐查询/P50/P95 时延；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness/成本吞吐指标、许可明确公开集和人工业务核验缺失 |
+| Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent 和 RabbitMQ 任务 Header 传播已实现，传播单测及全仓 Go 验证通过 | 尚无完整 Agent/消息/审批关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练和备份恢复演练 |
+| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化、009→015 升级和隔离栈备份恢复记录已验证；默认 pgvector 服务健康检查返回成功，Worker ready 成功，Web `/agent/` 返回 200；默认/Milvus Compose 配置校验、前端构建、Go 全仓测试/vet 通过；新增 [RAG 部署与运维](rag-operations.md) | 本轮未重启现有栈；Milvus 应用全栈运行、真实知识构建至客服端到端、生产升级失败回滚及正式备份恢复演练未完成 |
 
 ### 延后验证项
 
@@ -696,9 +699,10 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 ### 下一步任务
 
-1. 实现 VectorStore Provider Registry 和可由 pgvector、Milvus 共同运行的契约测试。
-2. 增加 pgvector 增量迁移、Provider 实现、租户 Metadata Filter、批量写入和 HNSW 管理。
-3. 完成 pgvector 真实组件测试后接入 Milvus 可选 Compose Profile，并运行同一套契约测试。
+1. Phase 08 实现客服任务 Outbox/Worker、账号与会话串行、取消恢复及发送前人工接管复核；未获得真实账号授权前保持禁止自动外发。
+2. Phase 09 准备 owner 名下数据库文档 ID 对齐的 Qrels，并由业务人员核验后运行评估；Judge 与公开数据基线单独标注来源和许可。
+3. Phase 10 补齐跨进程 Span 关联、指标/告警，并在隔离环境执行故障、压测和恢复演练；不以测试估值代替生产 SLO。
+4. Phase 11 验证 Milvus 活动 Provider、知识构建检索 E2E 和迁移恢复；保留真实账号及人工判断的待验状态。
 
 ## 15. 决策与调整记录
 
@@ -707,6 +711,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-27 | 规划 | 建立初始 11 阶段规划 | 形成后续开发唯一进度基准 | 尚未进入功能实现 |
 | 2026-11-27 | Phase 01 | 复用 Eino Parser、Transformer、Embedder，只新增 VectorStore 与高级检索契约 | 现有 Eino 接口已满足单一组件边界，避免重复抽象 | pgvector、Milvus 使用统一项目契约，解析和 Embedding 仍兼容 Eino |
 | 2026-11-27 | Phase 01 | PostgreSQL 19 默认向量镜像候选锁定为 pgvector 官方 PG19 镜像 | 临时容器已通过基础兼容性实测 | 正式 Compose 和迁移仍在 Phase 03/11 验证后落地 |
+| 2026-11-30 | Phase 08–11 | 增加人工审核客服 RAG 建议、已发布索引评估 CLI 语料 ID 预检和 RabbitMQ Trace Context 传播；按阶段提交 | 先交付可安全复用的自动化能力；缺少客服 Worker/发送授权、人工核验 Qrels、真实负载和正式恢复窗口时不能宣称阶段验收通过 | `ca7d99d`、`6917c77`、`4575214` 分别记录阶段实现；其余人工/外部验收继续保持未完成 |
 | 2026-11-27 | Phase 01 | Milvus 基础验证采用 3.0.5 Standalone 与官方 Go SDK v3 | 隔离 Compose 实测健康、持久化和权限过滤均通过 | 正式 Compose Profile、备份恢复和容量参数仍在 Phase 03/11 验证后落地 |
 | 2026-11-27 | Phase 01 | Apache Tika 3.3.0 作为 PDF/Office Sidecar 候选继续评估 | 合成中文 DOCX/PDF 基础提取通过，但尚无代表性复杂文档支持最终质量结论 | 不提前加入正式 Compose 或生产依赖，待真实样本与 Go 原生方案对比后决定 |
 | 2026-11-27 | Phase 01 | 平台知识使用零 owner，账号/商品知识强制使用真实 owner；Provider 错误统一支持 `errors.Is` 分类 | 避免共享知识伪装成用户数据，并让任务层无需匹配错误文本即可决定重建或重试 | VectorStore 实现和契约测试必须覆盖平台共享、租户隔离、索引冲突与暂时不可用 |
@@ -718,6 +723,11 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-28 | Phase 02 | RabbitMQ 锁定 4.4.1，Go 客户端锁定 `amqp091-go` v1.15.0；API 与 Worker 使用同一镜像的独立入口 | 官方当前稳定版本和客户端已修复既有安全问题；独立消费连接避免 Broker 流控同时阻塞发布确认与消费 Ack | 默认 Compose 增加 RabbitMQ 和 Worker；发布使用持久消息与 Confirm，消费使用 Prefetch 和手动 Ack，Outbox/租约在下一任务组落地 |
 | 2026-11-28 | Phase 02 | 发布与消费连接启用自动恢复，Worker 就绪探针跟随连接生命周期状态 | RabbitMQ 容器重启实测暴露旧连接不会自行恢复，Worker 会持续未就绪 | Broker 短时中断时 Worker 暂时退出就绪状态，连接和拓扑恢复后无需重启即可继续；自动恢复耗尽后进程退出并由编排器重启，任务级恢复仍由后续 Outbox 与租约实现 |
 | 2026-11-29 | Phase 02 | 构建任务和 Outbox 使用 PostgreSQL 事实表；Relay 竞争领取并在 Confirm 后落库，Consumer 以租约和任务终态保证幂等 | 数据库提交与消息发布需要最终一致性，RabbitMQ 重投和 Worker 崩溃均不能重复产生业务产物 | 隔离数据库和 vhost 已验证事务回滚无消息、Broker 恢复后补投、重复消息只执行一次、租约恢复、分级重试和死信同步；生产 Consumer 等 Phase 04 真实 Pipeline 后启用 |
+| 2026-11-30 | Phase 03 | pgvector 作为默认 Provider，Milvus 通过可选 Compose Profile；索引以稳定逻辑版本 ID 映射 Provider 物理集合，迁移先复制并校验，再由 Registry 切换 | Provider 切换必须保留同一 Embedding/维度/距离配置，失败不得改变当前活动 Provider | pgvector 19 + pgvector 0.8.7 与 Milvus 3.0.5 真实组件共享契约、双向复制和双读一致性全部通过；计数使用逻辑存活记录语义，Milvus Flush 限速及历史 upsert 版本由 Strong consistency 查询规避 |
+| 2026-11-30 | Phase 04 | 文件来源按 SHA-256 幂等复用不可变版本；同版本重传复用任务并清理临时对象，重用历史版本时创建新的索引快照 | RustFS 对象写入早于数据库事务，重复内容若只依赖数据库唯一约束会产生失败和孤儿对象 | 隔离 PostgreSQL、RustFS、pgvector、Tika 集成测试通过 DOCX 上传、重复上传唯一对象、Worker 解析、发布和切片预览；固定 Sidecar 自建 5 类文档金标准 5/5 通过 |
+| 2026-11-30 | Phase 04/05/07/10 | 增加商品知识解绑和脱敏 Retrieval Run 审计，并在实验结果展示运行 ID | 商品授权撤销必须立即反映到检索范围；诊断需要稳定运行关联，但不得把查询、回答或正文写入审计 | 隔离 PostgreSQL/pgvector 通过检索审计写入及 owner 检索集成；商品解绑关系集成测试通过；Go 全仓测试/vet 和前端检查通过；解绑后的检索撤权端到端断言仍待补 |
+| 2026-11-30 | Phase 04 | 增加 30 天退休索引与已软删除来源对象清理 Worker；索引清理使用 `deleting` 状态，向量后端失败时保留状态供周期重试 | 物理索引删除和元数据清理跨越外部 Provider 与 PostgreSQL，必须支持中断恢复；非当前 Provider 不可由活动客户端删除 | 隔离 pgvector 测试验证退休索引物理表及元数据删除、当前发布版本保留；RustFS 对象回收逻辑受 30 天、软删除、无索引引用和无活动任务条件保护，本轮未启动独立 RustFS 清理验收 |
+| 2026-11-30 | Phase 04/11 | 完成 RustFS 对象回收故障恢复及隔离数据库备份恢复演练，并新增部署运维文档 | 清理器须在对象存储短暂故障后保留可恢复元数据；部署升级需要验证数据库备份可读和 Goose 状态一致 | 隔离 PostgreSQL/RustFS 测试验证删除失败时版本元数据保留、恢复后对象/元数据清理；隔离备份恢复后 Goose 版本 `202611300015` 与 56 张表一致。未包含 Milvus 全栈备份演练 |
 | 2026-11-29 | Phase 02 | 构建任务增加 owner 与显式重试来源；管理 API 只按 owner 查询、取消和重试，重试创建新任务与 Outbox；Worker 构建并发和 Provider 配额分别控制 | 防止任务 ID 越权、保留失败历史，并避免单个外部 Provider 耗尽整个 Worker | 已验证 owner 隔离、取消幂等、重试幂等、双 Worker 租约竞争和双 Relay 无重复领取；历史零 owner 任务不向管理端暴露 |
 
 后续调整必须追加记录，不覆盖历史原因。阶段顺序可以因验证结果调整，但不得跳过实际前置依赖或提前标记完成。

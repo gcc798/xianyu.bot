@@ -9,5 +9,6 @@
 - [枚举与字典规范](enum-conventions.md)
 - [数据库](database.md)
 - [第三方许可](third-party-licensing.md)
+- [RAG 部署与运维](rag-operations.md)
 
 文档只描述当前事实。`agent-web/PRODUCT.md` 和 `agent-web/DESIGN.md` 是 UI 工具读取本目录对应文档的符号链接。

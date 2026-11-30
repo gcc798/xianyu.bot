@@ -2,7 +2,7 @@
 
 - 数据库：PostgreSQL 19，名称 `xianyu_bot`。
 - 初始化基线：`server/internal/infra/migrations/init.sql`，仅用于空库，包含 Goose 基线 003 的结构与基础数据；基线版本号固定为 003。
-- Go 服务启动时，空库先执行初始化基线，再自动应用 Goose 004 及之后未执行的迁移；已有数据库只按 Goose 版本升级，绝不重放 `init.sql`。非空但无 Goose 历史的数据库会停止启动，需先人工核对并建立迁移基线。
+- Go 服务启动时，空库先执行初始化基线，再自动应用 Goose 004 及之后未执行的迁移；当前最新迁移为 `202611300015`。已有数据库只按 Goose 版本升级，绝不重放 `init.sql`。非空但无 Goose 历史的数据库会停止启动，需先人工核对并建立迁移基线。
 - **数据库结构迭代只新增 Goose 迁移，禁止把后续表、字段、索引或数据修订写回 `init.sql`。** `init.sql` 是不可变的空库基线，不是 schema 的持续维护入口。
 - `goose/` 单独存放可按版本执行的增量 SQL；完整初始化脚本不放入该目录，避免被当作普通迁移重复回放。
 - 每次数据库变更都要新增带唯一版本号的 Goose SQL，同时编写 `Up` 和可逆的 `Down`；不得用 `AutoMigrate` 或手工 SQL 作为部署步骤。新增迁移须覆盖两种验证：已有库从当前版本升级，以及空库从固定基线应用全部迁移。
@@ -33,7 +33,8 @@ goose -dir server/internal/infra/migrations/goose postgres 'postgres://xianyu_bo
 
 初始化数据只包含管理员、基础字典、Agent 默认配置和 Telegram 默认设置。服务启动不会在已有数据上重放 `init.sql`。
 
-当前 Compose 使用官方稳定版 `postgres:19-alpine`。
+当前 Compose 使用 `pgvector/pgvector:0.8.7-pg19-trixie`，提供 PostgreSQL 19、pgvector 和 pg_trgm。索引与知识元数据由增量迁移创建，初始化基线保持不变。
+`rag_retrieval_runs` 仅保存查询 SHA-256、授权范围、索引/Profile/模型快照、证据 Chunk ID、降级状态和阶段耗时；不保存查询原文、回答或证据正文。
 Compose 默认将执行时间达到 `1000ms` 的 SQL 记录到 PostgreSQL 数据卷内的 `log/postgresql-YYYY-MM-DD.log`。
 
 重建空环境会删除数据库和对象存储数据：
