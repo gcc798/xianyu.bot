@@ -188,6 +188,7 @@ func HandleBuildDelivery(
 	executor BuildTaskExecutor,
 	delivery RabbitDelivery,
 ) error {
+	ctx = extractTraceContext(ctx, delivery.Headers)
 	if delivery.Type != rag.BuildTaskEventV1 || strings.TrimSpace(delivery.MessageId) == "" {
 		return delivery.Reject(false)
 	}

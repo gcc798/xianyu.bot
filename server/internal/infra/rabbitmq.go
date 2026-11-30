@@ -12,6 +12,8 @@ import (
 
 	"github.com/gcc798/xianyu.bot/internal/config"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 const (
@@ -215,6 +217,7 @@ func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) e
 			MessageId:    message.ID,
 			Type:         message.Type,
 			Timestamp:    time.Now().UTC(),
+			Headers:      injectTraceHeaders(publishCtx),
 			Body:         message.Body,
 		},
 	)
@@ -232,6 +235,29 @@ func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) e
 		return errors.New("RabbitMQ 拒绝任务消息")
 	}
 	return nil
+}
+
+func injectTraceHeaders(ctx context.Context) amqp.Table {
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	if len(carrier) == 0 {
+		return nil
+	}
+	headers := make(amqp.Table, len(carrier))
+	for key, value := range carrier {
+		headers[key] = value
+	}
+	return headers
+}
+
+func extractTraceContext(ctx context.Context, headers amqp.Table) context.Context {
+	carrier := propagation.MapCarrier{}
+	for key, value := range headers {
+		if text, ok := value.(string); ok {
+			carrier[key] = text
+		}
+	}
+	return otel.GetTextMapPropagator().Extract(ctx, carrier)
 }
 
 // OpenBuildConsumer 创建使用独立连接、固定 Prefetch 和手动 Ack 的构建任务 Consumer。
