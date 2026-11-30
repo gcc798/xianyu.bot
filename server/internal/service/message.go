@@ -15,6 +15,9 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -299,7 +302,16 @@ func (s *Message) UpdateTakeover(ctx context.Context, ownerID uint, input xyRequ
 }
 
 // SuggestReply 为 owner 名下的入站文本消息生成带证据建议；此方法不排队、不发送消息。
-func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (infra.RAGRetrievalResult, error) {
+func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (result infra.RAGRetrievalResult, err error) {
+	ctx, span := otel.Tracer("xianyu.bot/service").Start(ctx, "xianyu.customer.reply_suggestion")
+	span.SetAttributes(attribute.Int64("customer.owner_id", int64(ownerID)), attribute.Int64("customer.message_id", int64(messageID)))
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, "reply suggestion failed")
+		}
+		span.SetAttributes(attribute.String("customer.suggestion_status", result.AnswerStatus))
+		span.End()
+	}()
 	if s.assistant == nil {
 		return infra.RAGRetrievalResult{}, errors.New("客服 RAG 检索配置未就绪")
 	}
@@ -307,6 +319,7 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (in
 	if err != nil {
 		return infra.RAGRetrievalResult{}, err
 	}
+	span.SetAttributes(attribute.Int64("customer.account_id", int64(item.AccountID)))
 	if item.Direction != "inbound" || item.ContentType != 1 || strings.TrimSpace(item.Content) == "" {
 		return infra.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
 	}

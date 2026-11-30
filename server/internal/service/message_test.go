@@ -17,6 +17,9 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/ugorji/go/codec"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -102,6 +105,54 @@ func TestSuggestReplyRoutesLiveQuestionsAwayFromStaticRAG(t *testing.T) {
 	require.Equal(t, customerSuggestionLiveData, suggestion.AnswerStatus)
 	require.Empty(t, suggestion.Evidence)
 	require.False(t, searchCalled)
+}
+
+func TestSuggestReplyTraceContainsIdentifiersButNotMessageContent(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Message{}))
+	const privateQuestion = "这个商品还有货吗？敏感订单编号ABC123"
+	incoming := model.Message{
+		OwnerID: 10, AccountID: 20, PNMID: "trace-message", SessionID: "trace-session",
+		ContentType: 1, Content: privateQuestion, SenderUserID: "buyer-1", Direction: "inbound",
+	}
+	require.NoError(t, db.Create(&incoming).Error)
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previousProvider)
+		_ = provider.Shutdown(t.Context())
+	})
+	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error) {
+		t.Fatal("实时数据问题不应调用静态 RAG")
+		return infra.RAGRetrievalResult{}, nil
+	}}
+
+	suggestion, err := service.SuggestReply(t.Context(), incoming.OwnerID, incoming.ID)
+	require.NoError(t, err)
+	require.Equal(t, customerSuggestionLiveData, suggestion.AnswerStatus)
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	require.Equal(t, "xianyu.customer.reply_suggestion", spans[0].Name)
+	statusRecorded := false
+	accountRecorded := false
+	for _, value := range spans[0].Attributes {
+		require.NotContains(t, value.Value.AsString(), privateQuestion)
+		switch string(value.Key) {
+		case "customer.suggestion_status":
+			require.Equal(t, customerSuggestionLiveData, value.Value.AsString())
+			statusRecorded = true
+		case "customer.account_id":
+			require.EqualValues(t, 20, value.Value.AsInt64())
+			accountRecorded = true
+		case "customer.message_content":
+			t.Fatal("客服消息正文不得写入 Trace")
+		}
+	}
+	require.True(t, statusRecorded)
+	require.True(t, accountRecorded)
 }
 
 func TestAutoReplySkipsLiveDataQuestions(t *testing.T) {
