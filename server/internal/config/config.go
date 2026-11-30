@@ -12,14 +12,16 @@ const defaultConfigFile = "config.yaml"
 
 // Server 汇总服务启动所需的全部配置。
 type Server struct {
-	JWT      JWT      `mapstructure:"jwt" json:"jwt" yaml:"jwt"`                // JWT 控制登录令牌的签名与有效期。
-	Log      Log      `mapstructure:"log" json:"log" yaml:"log"`                // Log 控制应用日志的级别与输出格式。
-	Email    Email    `mapstructure:"email" json:"email" yaml:"email"`          // Email 配置邮件发送服务器与身份信息。
-	HTTP     HTTP     `mapstructure:"http" json:"http" yaml:"http"`             // HTTP 配置 Web 服务监听参数。
-	MCP      MCP      `mapstructure:"mcp" json:"mcp" yaml:"mcp"`                // MCP 控制目录、健康和连接后台任务。
-	Postgres Postgres `mapstructure:"postgres" json:"postgres" yaml:"postgres"` // Postgres 配置业务数据库连接池。
-	RabbitMQ RabbitMQ `mapstructure:"rabbitmq" json:"rabbitmq" yaml:"rabbitmq"` // RabbitMQ 配置异步任务消息通道。
-	Worker   Worker   `mapstructure:"worker" json:"worker" yaml:"worker"`       // Worker 配置后台进程健康端口。
+	JWT       JWT       `mapstructure:"jwt" json:"jwt" yaml:"jwt"`                            // JWT 控制登录令牌的签名与有效期。
+	Log       Log       `mapstructure:"log" json:"log" yaml:"log"`                            // Log 控制应用日志的级别与输出格式。
+	Email     Email     `mapstructure:"email" json:"email" yaml:"email"`                      // Email 配置邮件发送服务器与身份信息。
+	HTTP      HTTP      `mapstructure:"http" json:"http" yaml:"http"`                         // HTTP 配置 Web 服务监听参数。
+	MCP       MCP       `mapstructure:"mcp" json:"mcp" yaml:"mcp"`                            // MCP 控制目录、健康和连接后台任务。
+	Postgres  Postgres  `mapstructure:"postgres" json:"postgres" yaml:"postgres"`             // Postgres 配置业务数据库连接池。
+	RabbitMQ  RabbitMQ  `mapstructure:"rabbitmq" json:"rabbitmq" yaml:"rabbitmq"`             // RabbitMQ 配置异步任务消息通道。
+	Worker    Worker    `mapstructure:"worker" json:"worker" yaml:"worker"`                   // Worker 配置后台进程健康端口。
+	Vector    Vector    `mapstructure:"vector-store" json:"vector-store" yaml:"vector-store"` // Vector 配置当前使用的向量库 Provider。
+	Embedding Embedding `mapstructure:"embedding" json:"embedding" yaml:"embedding"`          // Embedding 固定构建和查询使用的向量模型。
 }
 
 // JWT 描述登录令牌的签发策略。
@@ -77,6 +79,23 @@ type Worker struct {
 	OutboxMaxBackoffSeconds int            `mapstructure:"outbox-max-backoff-seconds" json:"outbox-max-backoff-seconds" yaml:"outbox-max-backoff-seconds"` // OutboxMaxBackoffSeconds 限制发布失败退避上限。
 }
 
+// Vector 描述向量库选择和可选 Milvus 连接；pgvector 复用 PostgreSQL 配置。
+type Vector struct {
+	Provider      string `mapstructure:"provider" json:"provider" yaml:"provider"`                   // Provider 是 pgvector 或 milvus。
+	MilvusAddress string `mapstructure:"milvus-address" json:"milvus-address" yaml:"milvus-address"` // MilvusAddress 是启用 Milvus 时的 gRPC 地址。
+	MilvusAPIKey  string `mapstructure:"milvus-api-key" json:"milvus-api-key" yaml:"milvus-api-key"` // MilvusAPIKey 仅通过环境变量注入，空值表示无认证内网实例。
+}
+
+// Embedding 描述 Worker 调用 OpenAI-compatible 向量服务的固定模型配置。
+type Embedding struct {
+	BaseURL        string `mapstructure:"base-url" json:"base-url" yaml:"base-url"`                      // BaseURL 是 Embedding API 地址。
+	APIKey         string `mapstructure:"api-key" json:"-" yaml:"api-key"`                               // APIKey 是模型服务凭据，不序列化暴露。
+	Model          string `mapstructure:"model" json:"model" yaml:"model"`                               // Model 是固定的 Embedding 模型名。
+	Dimensions     int    `mapstructure:"dimensions" json:"dimensions" yaml:"dimensions"`                // Dimensions 是输出向量维度。
+	BatchSize      int    `mapstructure:"batch-size" json:"batch-size" yaml:"batch-size"`                // BatchSize 是单次向量化文本数量。
+	TimeoutSeconds int    `mapstructure:"timeout-seconds" json:"timeout-seconds" yaml:"timeout-seconds"` // TimeoutSeconds 限制单次 API 调用时长。
+}
+
 // MCP 描述 MCP 后台刷新、健康检查和连接回收节奏。
 type MCP struct {
 	CatalogScanIntervalSeconds     int `mapstructure:"catalog-scan-interval-seconds" json:"catalog-scan-interval-seconds" yaml:"catalog-scan-interval-seconds"`             // CatalogScanIntervalSeconds 是目录过期扫描周期。
@@ -117,6 +136,27 @@ func Load() (Server, error) {
 		return Server{}, err
 	}
 	if err := v.BindEnv("rabbitmq.url", "XIANYU_RABBITMQ_URL"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("vector-store.milvus-api-key", "XIANYU_MILVUS_API_KEY"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("vector-store.provider", "XIANYU_VECTOR_STORE_PROVIDER"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("vector-store.milvus-address", "XIANYU_MILVUS_ADDRESS"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("embedding.base-url", "XIANYU_EMBEDDING_BASE_URL"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("embedding.api-key", "XIANYU_EMBEDDING_API_KEY"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("embedding.model", "XIANYU_EMBEDDING_MODEL"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("embedding.dimensions", "XIANYU_EMBEDDING_DIMENSIONS"); err != nil {
 		return Server{}, err
 	}
 	if err := v.ReadInConfig(); err != nil {

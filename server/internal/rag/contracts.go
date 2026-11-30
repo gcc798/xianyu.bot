@@ -294,6 +294,12 @@ type VectorStore interface {
 	Health(ctx context.Context) error
 }
 
+// VectorStoreReader 支持在索引不可变期间按批读取完整向量记录，用于跨 Provider 重建。
+type VectorStoreReader interface {
+	// ForEachBatch 按 Chunk ID 顺序读取索引；回调返回错误时停止遍历。
+	ForEachBatch(ctx context.Context, index IndexSpec, batchSize int, yield func([]VectorRecord) error) error
+}
+
 // KeywordRetriever 从 PostgreSQL 关键词索引返回与 Dense Search 相同的候选结构。
 type KeywordRetriever interface {
 	// Retrieve 在授权范围内执行关键词召回并返回统一候选。
