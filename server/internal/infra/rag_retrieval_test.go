@@ -1,6 +1,7 @@
 package infra
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,6 +30,38 @@ func TestFuseRAGRanksCombinesDenseAndKeywordOrder(t *testing.T) {
 	require.Equal(t, "dense-first", result[1].Document.ID)
 	require.Equal(t, "keyword-only", result[2].Document.ID)
 	require.Greater(t, result[0].Score, result[1].Score)
+}
+
+func TestRAGRetrievalProfilesAreImmutableDatabaseSnapshots(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:rag-profiles?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.RAGRetrievalProfile{}))
+	store := NewRAGRetrievalProfileStore(db)
+	baseline := model.RAGRetrievalProfile{ID: "hybrid-v1", Version: "1", RRFConstant: 60}
+	require.NoError(t, db.Create(&baseline).Error)
+
+	resolved, err := store.Resolve(t.Context(), "")
+	require.NoError(t, err)
+	require.Equal(t, baseline.ID, resolved.ID)
+	require.Equal(t, baseline.Version, resolved.Version)
+
+	experiment, err := store.Create(t.Context(), model.RAGRetrievalProfile{
+		ID: "rewrite-parent-v2", Version: "2", RRFConstant: 42, RewriteQueries: true, ExpandParents: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "rewrite-parent-v2", experiment.ID)
+	resolved, err = store.Resolve(t.Context(), experiment.ID)
+	require.NoError(t, err)
+	require.Equal(t, 42.0, resolved.RRFConstant)
+	require.True(t, resolved.RewriteQueries)
+	require.True(t, resolved.ExpandParents)
+
+	_, err = store.Create(t.Context(), model.RAGRetrievalProfile{ID: experiment.ID, Version: "3", RRFConstant: 60})
+	require.Error(t, err, "重复 ID 不得覆盖已记录的历史配置")
+	_, err = store.Create(t.Context(), model.RAGRetrievalProfile{ID: "invalid profile", Version: "1", RRFConstant: 60})
+	require.ErrorIs(t, err, rag.ErrInvalidRequest)
+	_, err = store.Create(t.Context(), model.RAGRetrievalProfile{ID: "invalid-rrf", Version: "1", RRFConstant: math.NaN()})
+	require.ErrorIs(t, err, rag.ErrInvalidRequest)
 }
 
 func TestRewriteRAGQueries(t *testing.T) {

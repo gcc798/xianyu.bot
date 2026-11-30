@@ -26,6 +26,7 @@ type RAGRetrievalService struct {
 	db          *gorm.DB
 	vectorStore rag.VectorStore
 	embedding   config.Embedding
+	profiles    *RAGRetrievalProfileStore
 }
 
 // RAGRetrievalRequest 只携带业务范围标识；owner 与索引版本由服务端解析。
@@ -81,7 +82,7 @@ func NewRAGRetrievalService(db *gorm.DB, vectorStore rag.VectorStore, settings c
 		strings.TrimSpace(settings.Model) == "" || settings.Dimensions <= 0 || settings.TimeoutSeconds <= 0 {
 		return nil, errors.New("RAG 检索缺少数据库、向量库或 Embedding 配置")
 	}
-	return &RAGRetrievalService{db: db, vectorStore: vectorStore, embedding: settings}, nil
+	return &RAGRetrievalService{db: db, vectorStore: vectorStore, embedding: settings, profiles: NewRAGRetrievalProfileStore(db)}, nil
 }
 
 // Search 根据 owner、闲鱼账号和可选商品绑定解析已发布索引，再执行双路召回与证据预算裁剪。
@@ -103,7 +104,7 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 	if request.OwnerID == 0 || request.AccountID == 0 || strings.TrimSpace(request.Query) == "" || request.TopK <= 0 || request.TokenBudget <= 0 {
 		return RAGRetrievalResult{}, rag.ErrInvalidRequest
 	}
-	profile, err := rag.ResolveRetrievalProfile(request.ProfileID)
+	profile, err := s.profiles.Resolve(ctx, request.ProfileID)
 	if err != nil {
 		return RAGRetrievalResult{}, fmt.Errorf("解析 RAG Retrieval Profile: %w", err)
 	}

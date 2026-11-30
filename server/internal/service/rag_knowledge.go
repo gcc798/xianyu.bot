@@ -14,12 +14,13 @@ import (
 type RAGKnowledge struct {
 	store     *infra.RAGKnowledgeStore
 	retrieval *infra.RAGRetrievalService
+	profiles  *infra.RAGRetrievalProfileStore
 	settings  RAGKnowledgeSettings
 }
 
 // NewRAGKnowledge 创建绑定当前 VectorStore 与 Embedding 快照的知识服务。
 func NewRAGKnowledge(db *gorm.DB, settings RAGKnowledgeSettings) *RAGKnowledge {
-	service := &RAGKnowledge{store: infra.NewRAGKnowledgeStore(db), settings: settings}
+	service := &RAGKnowledge{store: infra.NewRAGKnowledgeStore(db), profiles: infra.NewRAGRetrievalProfileStore(db), settings: settings}
 	if settings.VectorStore != nil {
 		retrieval, err := infra.NewRAGRetrievalService(db, settings.VectorStore, settings.Embedding)
 		if err == nil {
@@ -45,8 +46,13 @@ func (s *RAGKnowledge) SearchWithProfile(ctx context.Context, ownerID, accountID
 }
 
 // RetrievalProfiles 返回 API 与实验室可选择的版本化检索策略。
-func (s *RAGKnowledge) RetrievalProfiles() []rag.RetrievalProfile {
-	return rag.RetrievalProfiles()
+func (s *RAGKnowledge) RetrievalProfiles(ctx context.Context) ([]model.RAGRetrievalProfile, error) {
+	return s.profiles.List(ctx)
+}
+
+// CreateRetrievalProfile 仅追加新 ID 的策略快照，确保历史运行可按原配置复现。
+func (s *RAGKnowledge) CreateRetrievalProfile(ctx context.Context, profile model.RAGRetrievalProfile) (model.RAGRetrievalProfile, error) {
+	return s.profiles.Create(ctx, profile)
 }
 
 // CreateKnowledgeBase 根据认证用户和角色创建知识库。

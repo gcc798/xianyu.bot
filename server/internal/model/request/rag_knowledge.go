@@ -53,6 +53,16 @@ type SearchRAGKnowledge struct {
 	ProfileID   string `json:"profileId" binding:"omitempty,max=100"` // ProfileID 是请求的固定检索策略标识。
 }
 
+// CreateRAGRetrievalProfile 描述新增的不可变检索实验配置。
+type CreateRAGRetrievalProfile struct {
+	ID             string  `json:"id" binding:"required,max=100"`                 // ID 是之后可显式选择的唯一策略标识。
+	Version        string  `json:"version" binding:"required,max=64"`             // Version 标记实验配置版本。
+	RRFConstant    float64 `json:"rrfConstant" binding:"required,min=1,max=1000"` // RRFConstant 设置 RRF 排名常数。
+	RewriteQueries bool    `json:"rewriteQueries"`                                // RewriteQueries 开启多查询扩展。
+	ExpandParents  bool    `json:"expandParents"`                                 // ExpandParents 开启结构化父段扩展。
+	Rerank         bool    `json:"rerank"`                                        // Rerank 开启可选候选重排。
+}
+
 // RAGDocumentMutation 标识当前用户知识库中的来源。
 type RAGDocumentMutation struct {
 	KnowledgeBaseID uint `json:"knowledgeBaseId" binding:"required,gt=0"`

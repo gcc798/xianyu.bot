@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/model/request"
 	"github.com/gcc798/xianyu.bot/internal/model/response"
 	"github.com/gcc798/xianyu.bot/internal/security"
@@ -266,7 +267,34 @@ func (a *RAGKnowledgeAPI) Search(c *gin.Context) {
 
 // ListRetrievalProfiles 返回本服务支持的固定检索策略。
 func (a *RAGKnowledgeAPI) ListRetrievalProfiles(c *gin.Context) {
-	response.OkWithData(a.knowledge.RetrievalProfiles(), c)
+	profiles, err := a.knowledge.RetrievalProfiles(c.Request.Context())
+	if err != nil {
+		failRAGKnowledge("查询检索策略失败", err, c)
+		return
+	}
+	response.OkWithData(profiles, c)
+}
+
+// CreateRetrievalProfile 仅允许管理员追加新的不可变检索实验配置。
+func (a *RAGKnowledgeAPI) CreateRetrievalProfile(c *gin.Context) {
+	if security.GetUserAuthorityID(c) != ragAdministratorAuthorityID {
+		response.FailWithMessage("仅管理员可以新增检索策略", c)
+		return
+	}
+	var input request.CreateRAGRetrievalProfile
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.FailWithMessage(err.Error(), c)
+		return
+	}
+	profile, err := a.knowledge.CreateRetrievalProfile(c.Request.Context(), model.RAGRetrievalProfile{
+		ID: input.ID, Version: input.Version, RRFConstant: input.RRFConstant,
+		RewriteQueries: input.RewriteQueries, ExpandParents: input.ExpandParents, Rerank: input.Rerank,
+	})
+	if err != nil {
+		failRAGKnowledge("新增检索策略失败", err, c)
+		return
+	}
+	response.OkWithDetailed(profile, "已新增检索策略", c)
 }
 
 // PreviewChunks 展示当前已发布索引中的文档切片。

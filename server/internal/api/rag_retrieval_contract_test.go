@@ -22,8 +22,45 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestRAGRetrievalProfileCreationIsAdminOnlyAndImmutable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:rag-profile-api?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.RAGRetrievalProfile{}))
+	api := NewRAGKnowledgeAPI(service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{}))
+	gin.SetMode(gin.TestMode)
+
+	call := func(authorityID uint, body string, create bool) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		apiContext, _ := gin.CreateTestContext(recorder)
+		apiContext.Request = httptest.NewRequest(http.MethodPost, "/rag/profiles", strings.NewReader(body))
+		apiContext.Request.Header.Set("Content-Type", "application/json")
+		apiContext.Set("claims", &request.CustomClaims{BaseClaims: request.BaseClaims{ID: 1, AuthorityID: authorityID}})
+		if create {
+			api.CreateRetrievalProfile(apiContext)
+		} else {
+			api.ListRetrievalProfiles(apiContext)
+		}
+		return recorder
+	}
+
+	const profileJSON = `{"id":"customer-ablation-v1","version":"1","rrfConstant":42,"rewriteQueries":true}`
+	call(9528, profileJSON, true)
+	var count int64
+	require.NoError(t, db.Model(&model.RAGRetrievalProfile{}).Count(&count).Error)
+	require.Zero(t, count, "普通用户不得新增实验策略")
+
+	adminResponse := call(888, profileJSON, true)
+	require.Equal(t, http.StatusOK, adminResponse.Code)
+	call(888, `{"id":"customer-ablation-v1","version":"2","rrfConstant":60}`, true)
+	var profile model.RAGRetrievalProfile
+	require.NoError(t, db.First(&profile, "id = ?", "customer-ablation-v1").Error)
+	require.Equal(t, "1", profile.Version, "重复 ID 不得覆盖历史快照")
+	require.Equal(t, 42.0, profile.RRFConstant)
+}
 
 func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 	dsn := os.Getenv("TEST_PGVECTOR_DSN")
@@ -118,6 +155,8 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 	var agentResult infra.RAGRetrievalResult
 	require.NoError(t, json.Unmarshal([]byte(toolResult), &agentResult))
 	require.Equal(t, "ok", apiResponse.Data.Status)
+	require.Equal(t, "hybrid-v1", apiResponse.Data.ProfileID)
+	require.Equal(t, "1", apiResponse.Data.ProfileVersion)
 	require.Equal(t, apiResponse.Data.Status, agentResult.Status)
 	require.Equal(t, apiResponse.Data.ProfileID, agentResult.ProfileID)
 	require.Equal(t, apiResponse.Data.IndexVersionIDs, agentResult.IndexVersionIDs)

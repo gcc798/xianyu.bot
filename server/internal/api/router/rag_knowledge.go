@@ -20,6 +20,7 @@ func (r *RAGKnowledgeRouter) Init(private *gin.RouterGroup) {
 	group := private.Group("xy/rag")
 	group.GET("knowledge-bases", r.api.RAGKnowledge.ListKnowledgeBases)
 	group.GET("profiles", r.api.RAGKnowledge.ListRetrievalProfiles)
+	group.POST("profiles", r.api.RAGKnowledge.CreateRetrievalProfile)
 	group.GET("documents", r.api.RAGKnowledge.ListDocuments)
 	group.GET("tasks", r.api.RAGKnowledge.ListBuildTasks)
 	group.GET("knowledge-bases/index-versions", r.api.RAGKnowledge.ListIndexVersions)
