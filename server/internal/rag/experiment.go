@@ -1,0 +1,90 @@
+package rag
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// ExperimentProfile 固定单次检索对比所使用的策略标识及版本。
+type ExperimentProfile struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+// ExperimentProfileResult 保存策略的离线指标和运行耗时。
+type ExperimentProfileResult struct {
+	Profile       ExperimentProfile  `json:"profile"`
+	Metrics       []RetrievalMetrics `json:"metrics"`
+	QueryCount    int                `json:"queryCount"`
+	LatencyMillis []int64            `json:"latencyMillis"`
+	P50LatencyMS  int64              `json:"p50LatencyMs"`
+	P95LatencyMS  int64              `json:"p95LatencyMs"`
+}
+
+// ExperimentReport 固定数据版本、核验状态和各检索策略的比较结果。
+type ExperimentReport struct {
+	DatasetName    string                    `json:"datasetName"`
+	DatasetVersion string                    `json:"datasetVersion"`
+	DatasetReview  string                    `json:"datasetReviewStatus"`
+	GeneratedAt    time.Time                 `json:"generatedAt"`
+	Profiles       []ExperimentProfileResult `json:"profiles"`
+}
+
+// RankingExecutor 按不可变 Profile 执行一个查询并返回有序文档 ID。
+type RankingExecutor func(context.Context, ExperimentProfile, EvaluationQuery) ([]RankedDocument, error)
+
+// RunRetrievalExperiment 对固定 Qrels 和 Profile 顺序执行检索，保留逐查询耗时以便复跑比较。
+func RunRetrievalExperiment(ctx context.Context, dataset EvaluationDataset, profiles []ExperimentProfile, ks []int, execute RankingExecutor) (ExperimentReport, error) {
+	if err := dataset.Validate(); err != nil {
+		return ExperimentReport{}, err
+	}
+	if len(profiles) == 0 || len(ks) == 0 || execute == nil {
+		return ExperimentReport{}, errors.New("检索实验必须包含 Profile、K 值和执行器")
+	}
+	for _, k := range ks {
+		if k <= 0 {
+			return ExperimentReport{}, errors.New("检索实验 K 值必须大于零")
+		}
+	}
+	report := ExperimentReport{DatasetName: dataset.Name, DatasetVersion: dataset.Version, DatasetReview: dataset.ReviewStatus, GeneratedAt: time.Now().UTC()}
+	for _, profile := range profiles {
+		if profile.ID == "" || profile.Version == "" {
+			return ExperimentReport{}, errors.New("检索实验 Profile 必须固定 ID 和版本")
+		}
+		rankings := make(map[string][]RankedDocument, len(dataset.Queries))
+		profileResult := ExperimentProfileResult{Profile: profile, QueryCount: len(dataset.Queries), LatencyMillis: make([]int64, 0, len(dataset.Queries))}
+		for _, query := range dataset.Queries {
+			started := time.Now()
+			ranking, err := execute(ctx, profile, query)
+			profileResult.LatencyMillis = append(profileResult.LatencyMillis, time.Since(started).Milliseconds())
+			if err != nil {
+				return ExperimentReport{}, fmt.Errorf("Profile %s/%s 查询 %s: %w", profile.ID, profile.Version, query.ID, err)
+			}
+			rankings[query.ID] = ranking
+		}
+		for _, k := range ks {
+			metrics, err := EvaluateRetrieval(dataset.Qrels, rankings, k)
+			if err != nil {
+				return ExperimentReport{}, err
+			}
+			profileResult.Metrics = append(profileResult.Metrics, metrics)
+		}
+		profileResult.P50LatencyMS = percentile(profileResult.LatencyMillis, 50)
+		profileResult.P95LatencyMS = percentile(profileResult.LatencyMillis, 95)
+		report.Profiles = append(report.Profiles, profileResult)
+	}
+	return report, nil
+}
+
+func percentile(values []int64, percentile int) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	ordered := slices.Clone(values)
+	slices.Sort(ordered)
+	index := (percentile*len(ordered) + 99) / 100
+	return ordered[max(0, index-1)]
+}

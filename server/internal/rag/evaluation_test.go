@@ -1,12 +1,48 @@
 package rag
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestRunRetrievalExperimentPreservesDatasetReviewAndProfileSnapshots(t *testing.T) {
+	dataset := EvaluationDataset{
+		SchemaVersion: "1", Name: "fixture", Version: "v1", Kind: "test", Source: "local",
+		License: "internal", ReviewStatus: "pending_human_review",
+		Corpus:  []EvaluationDocument{{ID: "doc-1", Text: "answer"}, {ID: "doc-2", Text: "other"}},
+		Queries: []EvaluationQuery{{ID: "query-1", Text: "question"}},
+		Qrels:   []RelevanceJudgment{{QueryID: "query-1", DocumentID: "doc-1", Relevance: 2}},
+	}
+	profiles := []ExperimentProfile{{ID: "dense", Version: "1"}, {ID: "hybrid", Version: "3"}}
+	report, err := RunRetrievalExperiment(context.Background(), dataset, profiles, []int{1, 3}, func(_ context.Context, profile ExperimentProfile, _ EvaluationQuery) ([]RankedDocument, error) {
+		if profile.ID == "dense" {
+			return []RankedDocument{{DocumentID: "doc-1", Score: 1}}, nil
+		}
+		return []RankedDocument{{DocumentID: "doc-2", Score: 1}, {DocumentID: "doc-1", Score: 0.5}}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "pending_human_review", report.DatasetReview)
+	require.Equal(t, "v1", report.DatasetVersion)
+	require.Len(t, report.Profiles, 2)
+	require.Equal(t, 1.0, report.Profiles[0].Metrics[0].MRR)
+	require.Equal(t, 0.0, report.Profiles[1].Metrics[0].MRR)
+	require.Len(t, report.Profiles[0].LatencyMillis, 1)
+	require.Equal(t, report.Profiles[0].LatencyMillis[0], report.Profiles[0].P95LatencyMS)
+}
+
+func TestRunRetrievalExperimentRejectsUnversionedProfile(t *testing.T) {
+	dataset := EvaluationDataset{SchemaVersion: "1", Name: "fixture", Version: "v1", Kind: "test", Source: "local", License: "internal", ReviewStatus: "pending_human_review",
+		Corpus: []EvaluationDocument{{ID: "doc", Text: "answer"}}, Queries: []EvaluationQuery{{ID: "query", Text: "question"}},
+		Qrels: []RelevanceJudgment{{QueryID: "query", DocumentID: "doc", Relevance: 1}}}
+	_, err := RunRetrievalExperiment(context.Background(), dataset, []ExperimentProfile{{ID: "dense"}}, []int{1}, func(context.Context, ExperimentProfile, EvaluationQuery) ([]RankedDocument, error) {
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "固定 ID 和版本")
+}
 
 func TestXianyuBusinessEvaluationFixture(t *testing.T) {
 	file, err := os.Open("testdata/xianyu-business-v1.json")

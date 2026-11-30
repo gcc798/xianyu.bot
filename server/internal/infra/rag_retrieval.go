@@ -100,7 +100,29 @@ func (s *RAGRetrievalService) Search(ctx context.Context, request RAGRetrievalRe
 	return result, searchErr
 }
 
+// RankForEvaluation 执行不生成回答的授权检索，用于离线比较固定 Profile，不触发生成模型成本。
+func (s *RAGRetrievalService) RankForEvaluation(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
+	request.Query = strings.TrimSpace(request.Query)
+	return s.rank(ctx, request)
+}
+
 func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
+	result, err := s.rank(ctx, request)
+	if err != nil || len(result.Evidence) == 0 {
+		return result, err
+	}
+	answerStarted := time.Now()
+	answer, modelName, answerErr := s.generateAnswer(ctx, request.Query, result.Evidence)
+	result.TimingsMS["generation"] = time.Since(answerStarted).Milliseconds()
+	if answerErr != nil {
+		result.AnswerStatus = "unavailable"
+		return result, nil
+	}
+	result.AnswerStatus, result.Answer, result.AnswerModel = "generated", answer, modelName
+	return result, nil
+}
+
+func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
 	if request.OwnerID == 0 || request.AccountID == 0 || strings.TrimSpace(request.Query) == "" || request.TopK <= 0 || request.TokenBudget <= 0 {
 		return RAGRetrievalResult{}, rag.ErrInvalidRequest
 	}
@@ -251,14 +273,6 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 	if len(evidence) == 0 {
 		return result, nil
 	}
-	answerStarted := time.Now()
-	answer, modelName, answerErr := s.generateAnswer(ctx, request.Query, evidence)
-	timings["generation"] = time.Since(answerStarted).Milliseconds()
-	if answerErr != nil {
-		result.AnswerStatus = "unavailable"
-		return result, nil
-	}
-	result.AnswerStatus, result.Answer, result.AnswerModel = "generated", answer, modelName
 	return result, nil
 }
 
