@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -37,4 +38,34 @@ func InitTelemetry(ctx context.Context, serviceName string, settings config.Tele
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 	return provider.Shutdown, nil
+}
+
+func encodeTraceContext(ctx context.Context) ([]byte, error) {
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	traceHeaders := propagation.MapCarrier{}
+	for key, value := range carrier {
+		if key == "traceparent" || key == "tracestate" {
+			traceHeaders[key] = value
+		}
+	}
+	payload, err := json.Marshal(traceHeaders)
+	if err != nil {
+		return nil, errors.Join(errors.New("encode trace context"), err)
+	}
+	return payload, nil
+}
+
+func extractOutboxTraceContext(ctx context.Context, payload []byte) context.Context {
+	var carrier propagation.MapCarrier
+	if len(payload) == 0 || json.Unmarshal(payload, &carrier) != nil {
+		return ctx
+	}
+	traceHeaders := propagation.MapCarrier{}
+	for key, value := range carrier {
+		if key == "traceparent" || key == "tracestate" {
+			traceHeaders[key] = value
+		}
+	}
+	return otel.GetTextMapPropagator().Extract(ctx, traceHeaders)
 }

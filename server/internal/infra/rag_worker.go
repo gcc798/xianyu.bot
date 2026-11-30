@@ -98,11 +98,16 @@ func RelayOutboxOnce(
 	published := 0
 	var relayErrors []error
 	for _, event := range events {
+		publishCtx := extractOutboxTraceContext(ctx, event.TraceContext)
+		publishCtx, span := otel.Tracer("xianyu.bot/worker").Start(publishCtx, "rag.outbox.publish", trace.WithSpanKind(trace.SpanKindProducer))
 		message := RabbitTaskMessage{
 			ID: strconv.FormatInt(event.ID, 10), Type: event.EventType,
 			RoutingKey: event.RoutingKey, Body: event.Payload,
 		}
-		if err := broker.PublishTask(ctx, message); err != nil {
+		if err := broker.PublishTask(publishCtx, message); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "outbox publish failed")
+			span.End()
 			nextAttemptAt := time.Now().UTC().Add(outboxBackoff(event.AttemptCount, settings.OutboxMaxBackoffSeconds))
 			if retryErr := store.RetryOutbox(ctx, event.ID, workerID, nextAttemptAt); retryErr != nil {
 				relayErrors = append(relayErrors, errors.Join(err, retryErr))
@@ -111,6 +116,7 @@ func RelayOutboxOnce(
 			}
 			continue
 		}
+		span.End()
 		if err := store.MarkOutboxPublished(ctx, event.ID, workerID); err != nil {
 			// Confirm 后落库失败会在租约到期后重复发布，Consumer 幂等领取保证安全。
 			relayErrors = append(relayErrors, err)

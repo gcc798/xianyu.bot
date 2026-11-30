@@ -25,6 +25,7 @@ func TestCustomerReplyTaskAndOutboxAreAtomicAndIdempotent(t *testing.T) {
 		schema_version INTEGER NOT NULL,
 		routing_key TEXT NOT NULL,
 		payload JSON NOT NULL,
+		trace_context JSON NOT NULL DEFAULT '{}',
 		status TEXT NOT NULL
 	)`).Error)
 	message := model.Message{OwnerID: 7, AccountID: 9, SessionID: "buyer-session", MessageTime: 100, Direction: "inbound", ContentType: 1}
@@ -80,7 +81,7 @@ func TestCustomerReplyTaskClaimCompletionAndTakeoverCancellation(t *testing.T) {
 	require.NoError(t, db.Exec(`CREATE TABLE rag_outbox (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE, aggregate_type TEXT NOT NULL,
 		aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL, schema_version INTEGER NOT NULL,
-		routing_key TEXT NOT NULL, payload JSON NOT NULL, status TEXT NOT NULL
+		routing_key TEXT NOT NULL, payload JSON NOT NULL, trace_context JSON NOT NULL DEFAULT '{}', status TEXT NOT NULL
 	)`).Error)
 	store := NewRAGTaskStore(db)
 	trigger := model.Message{OwnerID: 7, AccountID: 9, PNMID: "buyer-message", SessionID: "buyer-session", ContentType: 1,

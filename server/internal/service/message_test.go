@@ -231,7 +231,8 @@ func TestInboundTextCreatesCustomerReplyTaskAndOutboxOnce(t *testing.T) {
 	require.NoError(t, db.Exec(`CREATE TABLE rag_outbox (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE,
 		aggregate_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL,
-		schema_version INTEGER NOT NULL, routing_key TEXT NOT NULL, payload JSON NOT NULL, status TEXT NOT NULL
+		schema_version INTEGER NOT NULL, routing_key TEXT NOT NULL, payload JSON NOT NULL,
+		trace_context JSON NOT NULL DEFAULT '{}', status TEXT NOT NULL
 	)`).Error)
 	account := model.Account{OwnerID: 31, ExternalUserID: "seller", Label: "客服测试账号", Status: "ready", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)

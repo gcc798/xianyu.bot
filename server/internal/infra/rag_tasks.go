@@ -97,6 +97,10 @@ func createBuildTaskInTransaction(ctx context.Context, tx *gorm.DB, request rag.
 		return task, false, nil
 	}
 
+	traceContext, err := encodeTraceContext(ctx)
+	if err != nil {
+		return rag.BuildTask{}, false, err
+	}
 	payload, err := rag.EncodeBuildTaskMessage(task)
 	if err != nil {
 		return rag.BuildTask{}, false, err
@@ -104,10 +108,10 @@ func createBuildTaskInTransaction(ctx context.Context, tx *gorm.DB, request rag.
 	outboxKey := "build-task:" + strconv.FormatInt(task.ID, 10) + ":v1"
 	result = tx.Exec(`INSERT INTO rag_outbox (
 			idempotency_key, aggregate_type, aggregate_id, event_type, schema_version,
-			routing_key, payload, status
-		) VALUES (?, 'build_task', ?, ?, ?, ?, ?::jsonb, ?)`,
+			routing_key, payload, trace_context, status
+		) VALUES (?, 'build_task', ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)`,
 		outboxKey, strconv.FormatInt(task.ID, 10), rag.BuildTaskEventV1, rag.BuildTaskSchemaV1,
-		RAGBuildRoutingKey, string(payload), outboxPending,
+		RAGBuildRoutingKey, string(payload), string(traceContext), outboxPending,
 	)
 	if result.Error != nil {
 		return rag.BuildTask{}, false, fmt.Errorf("创建 RAG Outbox: %w", result.Error)
@@ -163,6 +167,10 @@ func (s *RAGTaskStore) CreateCustomerReplyTaskInTransaction(ctx context.Context,
 	if created.RowsAffected == 0 {
 		return task, false, nil
 	}
+	traceContext, err := encodeTraceContext(ctx)
+	if err != nil {
+		return model.CustomerReplyTask{}, false, err
+	}
 	var newerCount int64
 	if err := tx.Model(&model.CustomerReplyTask{}).
 		Where("account_id = ? AND session_id = ? AND (message_time > ? OR (message_time = ? AND message_id > ?)) AND status <> ?",
@@ -196,16 +204,18 @@ func (s *RAGTaskStore) CreateCustomerReplyTaskInTransaction(ctx context.Context,
 	}
 	outboxKey := "customer-reply-task:" + strconv.FormatUint(uint64(task.ID), 10) + ":v1"
 	payloadPlaceholder := "?"
+	tracePlaceholder := "?"
 	if tx.Dialector.Name() == "postgres" {
 		payloadPlaceholder = "?::jsonb"
+		tracePlaceholder = "?::jsonb"
 	}
 	outboxQuery := `INSERT INTO rag_outbox (
 			idempotency_key, aggregate_type, aggregate_id, event_type, schema_version,
-			routing_key, payload, status
-		) VALUES (?, 'customer_reply_task', ?, ?, ?, ?, ` + payloadPlaceholder + `, ?)`
+			routing_key, payload, trace_context, status
+		) VALUES (?, 'customer_reply_task', ?, ?, ?, ?, ` + payloadPlaceholder + `, ` + tracePlaceholder + `, ?)`
 	if err := tx.Exec(outboxQuery,
 		outboxKey, strconv.FormatUint(uint64(task.ID), 10), rag.CustomerReplyTaskEventV1,
-		rag.CustomerReplyTaskSchemaV1, RAGCustomerReplyRoutingKey, string(payload), outboxPending,
+		rag.CustomerReplyTaskSchemaV1, RAGCustomerReplyRoutingKey, string(payload), string(traceContext), outboxPending,
 	).Error; err != nil {
 		return model.CustomerReplyTask{}, false, fmt.Errorf("创建客服任务 Outbox: %w", err)
 	}

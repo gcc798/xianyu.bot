@@ -83,6 +83,7 @@ type OutboxEvent struct {
 	SchemaVersion  int        // SchemaVersion 是消息正文结构版本。
 	RoutingKey     string     // RoutingKey 选择 RabbitMQ 任务队列。
 	Payload        []byte     // Payload 只保存任务定位信息，不包含文档原文或凭据。
+	TraceContext   []byte     // TraceContext 只保存 W3C traceparent/tracestate，不包含业务上下文。
 	Status         string     // Status 是 pending、publishing 或 published。
 	AttemptCount   int        // AttemptCount 是 Outbox Relay 领取次数。
 	NextAttemptAt  time.Time  // NextAttemptAt 是失败后允许再次领取的时间。

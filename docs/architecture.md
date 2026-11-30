@@ -50,11 +50,12 @@ Worker -> RAG Task Store -> PostgreSQL
 - Agent 从配置快照读取按优先级排序的模型，使用 Eino 模型 Failover 在同次运行内降级；轨迹只记录模型名称和失败摘要，不记录凭据。
 - PostgreSQL 由依赖注入传递，不使用包级数据库。
 - RAG 复用 Eino Embedding 与文档接口，以独立 `VectorStore` 统一 pgvector 与 Milvus；默认 pgvector，Milvus 由 Compose Profile 按需启用。知识库、不可变文档/索引版本、商品绑定和 Chunk 元数据由 PostgreSQL 管理。Worker 从 RustFS 读取原文件，Office/PDF 交给 Tika Sidecar，完成清理、切片、Embedding、向量/关键词写入和 staging 完整性校验后再事务发布索引指针。
-- 检索由 Service 根据 owner、账号和商品归属解析已发布索引，执行 Dense/关键词召回、RRF、可选 Query Rewrite、Parent-Child 扩展及可选 Reranker，再按 Token 预算构造引用证据。只读 RAG Tool 复用同一授权检索服务；每次检索写入只含查询摘要哈希、授权范围、索引/Profile/模型快照、证据 ID、降级及阶段耗时的脱敏 Retrieval Run 审计。OpenTelemetry 跨客服流程关联尚未实现。
-- API 与 Worker 使用同一镜像的不同入口。Worker 独立连接 PostgreSQL 和 RabbitMQ，暴露 `/health` 与 `/ready`；RabbitMQ 使用持久 Topic Exchange、构建主队列、短中长三级 TTL 重试队列和死信队列，发布必须取得 Publisher Confirm，消费使用独立连接和手动 Ack。连接中断时客户端自动恢复连接与拓扑，恢复期间 `/ready` 返回未就绪；重试耗尽后 Worker 退出并交由进程管理器重启，避免永久处于失效状态。
+- 检索由 Service 根据 owner、账号和商品归属解析已发布索引，执行 Dense/关键词召回、RRF、可选 Query Rewrite、Parent-Child 扩展及可选 Reranker，再按 Token 预算构造引用证据。只读 RAG Tool 复用同一授权检索服务；每次检索写入只含查询摘要哈希、授权范围、索引/Profile/模型快照、证据 ID、降级及阶段耗时的脱敏 Retrieval Run 审计。
+- API 与 Worker 使用同一镜像的不同入口。Worker 独立连接 PostgreSQL 和 RabbitMQ，暴露 `/health` 与 `/ready`；RabbitMQ 使用持久 Topic Exchange、构建与客服建议独立主队列、TTL 重试队列和死信队列，发布必须取得 Publisher Confirm，消费使用独立连接和手动 Ack。连接中断时客户端自动恢复连接与拓扑，恢复期间 `/ready` 返回未就绪；重试耗尽后 Worker 退出并交由进程管理器重启，避免永久处于失效状态。
 - 构建任务与 Outbox 在同一数据库事务内创建。Outbox Relay 使用 `FOR UPDATE SKIP LOCKED` 竞争领取，Confirm 后才标记已发布；发布结果不确定时由过期租约触发重复投递。Consumer 以任务终态和租约幂等处理重复消息，运行期间续租，崩溃后由扫描器重新排队；可重试错误进入分级 TTL 队列，不可重试或超限任务同时写入 PostgreSQL 失败终态并进入死信队列。
+- `rag_outbox.trace_context` 只持久化 W3C `traceparent`/`tracestate`；Relay 基于原始上下文创建 Producer Span，RabbitMQ Header 将上下文传给 Worker Consumer。客服建议 Worker 当前只写入待人工审核结果，不调用闲鱼发送接口；消息、任务与检索/生成 Span 可关联，完整 Agent/Event/审批/最终发送 Trace 尚未实现。
 - 单个 Worker 通过配置限制并行构建数，Embedding、Reranker 等外部 Provider 使用相互独立的命名并发配额。任务查询、取消和显式重试经鉴权 API 进入 Service，并始终以 `owner_id` 过滤；显式重试保留原终态任务，创建带来源链路的新任务与 Outbox，不直接操作 Broker 队列。
-- Worker 仅注册真实知识构建 Pipeline，不使用空执行器制造成功状态。客服 Agent Worker 和 reply-ready 消费路径尚未实现；当前闲鱼自动回复继续使用确定性规则，不会把 RAG 生成结果自动发送。
+- Worker 注册知识构建 Pipeline 和客服建议 Consumer；客服任务在消息入库事务中创建 Outbox，任务租约、重试、取消和恢复由 PostgreSQL 状态驱动。建议经 owner 隔离 API 提供给工作台轮询并预填人工草稿；真实账号授权及业务策略未确认前不会自动发送 RAG 建议。
 
 ## Web 前端
 
