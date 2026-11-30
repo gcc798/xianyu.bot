@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -15,8 +16,57 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/ugorji/go/codec"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestConversationLockSerializesTakeoverAndReply(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("TEST_POSTGRES_DSN is required")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = connection.Close() })
+
+	service := &Message{db: db}
+	sessionID := fmt.Sprintf("lock-test-%d", time.Now().UnixNano())
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- service.withConversationLock(t.Context(), 991, sessionID, func() error {
+			close(firstStarted)
+			<-releaseFirst
+			return nil
+		})
+	}()
+	<-firstStarted
+
+	secondAcquired := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- service.withConversationLock(t.Context(), 991, sessionID, func() error {
+			close(secondAcquired)
+			return nil
+		})
+	}()
+	select {
+	case <-secondAcquired:
+		t.Fatal("second operation entered while the first still held the conversation lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseFirst)
+	require.NoError(t, <-firstDone)
+	require.NoError(t, <-secondDone)
+	select {
+	case <-secondAcquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second operation did not acquire the released conversation lock")
+	}
+}
 
 // TestMessageHandleIsIdempotentAndOwnerIsolated 验证对应测试场景。
 func TestMessageHandleIsIdempotentAndOwnerIsolated(t *testing.T) {

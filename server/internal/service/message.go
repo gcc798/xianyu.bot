@@ -279,10 +279,12 @@ func (s *Message) UpdateTakeover(ctx context.Context, ownerID uint, input xyRequ
 	takeover := model.ConversationTakeover{
 		OwnerID: ownerID, AccountID: item.AccountID, SessionID: item.SessionID, Active: input.Active,
 	}
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "account_id"}, {Name: "session_id"}},
-		DoUpdates: clause.Assignments(map[string]any{"active": input.Active, "updated_at": time.Now()}),
-	}).Create(&takeover).Error
+	return s.withConversationLock(ctx, item.AccountID, item.SessionID, func() error {
+		return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "account_id"}, {Name: "session_id"}},
+			DoUpdates: clause.Assignments(map[string]any{"active": input.Active, "updated_at": time.Now()}),
+		}).Create(&takeover).Error
+	})
 }
 
 // Reply 接管目标会话、发送人工回复并保存本地出站记录。
@@ -435,6 +437,15 @@ func (s *Message) launchReply(task model.ReplyTask) {
 
 // runReplyTask 重新校验接管与商品设置后发送并落库回复结果。
 func (s *Message) runReplyTask(ctx context.Context, task model.ReplyTask) {
+	if err := s.withConversationLock(ctx, task.AccountID, task.SessionID, func() error {
+		s.sendReplyTask(ctx, task)
+		return nil
+	}); err != nil {
+		_ = s.finishReplyTask(task.ID, model.ReplyTaskFailed, "会话发送锁不可用")
+	}
+}
+
+func (s *Message) sendReplyTask(ctx context.Context, task model.ReplyTask) {
 	db := s.db.WithContext(ctx)
 	result := db.Model(&model.ReplyTask{}).Where("id = ? AND status = ?", task.ID, model.ReplyTaskScheduled).
 		Update("status", model.ReplyTaskSending)
@@ -482,6 +493,25 @@ func (s *Message) runReplyTask(ctx context.Context, task model.ReplyTask) {
 		}
 		return tx.Model(&model.ReplyTask{}).Where("id = ?", task.ID).
 			Updates(map[string]any{"status": model.ReplyTaskSent, "completed_at": now, "error": ""}).Error
+	})
+}
+
+// withConversationLock 在 PostgreSQL 会话级串行化接管更新与自动发送；外部发送期间不持有事务。
+func (s *Message) withConversationLock(ctx context.Context, accountID uint, sessionID string, operation func() error) error {
+	if s.db.Dialector.Name() != "postgres" {
+		return operation()
+	}
+	return s.db.WithContext(ctx).Connection(func(connection *gorm.DB) error {
+		lockKey := fmt.Sprintf("%d:%s", accountID, sessionID)
+		if err := connection.Exec("SELECT pg_advisory_lock(hashtextextended(?, 0))", lockKey).Error; err != nil {
+			return err
+		}
+		defer func() {
+			unlockContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = connection.WithContext(unlockContext).Exec("SELECT pg_advisory_unlock(hashtextextended(?, 0))", lockKey).Error
+		}()
+		return operation()
 	})
 }
 
