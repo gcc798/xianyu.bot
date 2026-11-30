@@ -46,6 +46,17 @@ func run() error {
 	}
 
 	zap.ReplaceGlobals(infra.Zap(settings.Log))
+	shutdownTelemetry, err := infra.InitTelemetry(ctx, "xianyu.bot/server", settings.Telemetry)
+	if err != nil {
+		return fmt.Errorf("initialize OpenTelemetry: %w", err)
+	}
+	defer func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTelemetry(shutdownContext); err != nil {
+			zap.L().Error("关闭 OpenTelemetry 失败", zap.Error(err))
+		}
+	}()
 	db := infra.Postgres(settings.Postgres)
 	if db == nil {
 		return fmt.Errorf("PostgreSQL database name is required")

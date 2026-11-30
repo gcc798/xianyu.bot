@@ -20,8 +20,14 @@ type Server struct {
 	Postgres  Postgres  `mapstructure:"postgres" json:"postgres" yaml:"postgres"`             // Postgres 配置业务数据库连接池。
 	RabbitMQ  RabbitMQ  `mapstructure:"rabbitmq" json:"rabbitmq" yaml:"rabbitmq"`             // RabbitMQ 配置异步任务消息通道。
 	Worker    Worker    `mapstructure:"worker" json:"worker" yaml:"worker"`                   // Worker 配置后台进程健康端口。
+	Telemetry Telemetry `mapstructure:"telemetry" json:"telemetry" yaml:"telemetry"`          // Telemetry 配置可选 OpenTelemetry 导出。
 	Vector    Vector    `mapstructure:"vector-store" json:"vector-store" yaml:"vector-store"` // Vector 配置当前使用的向量库 Provider。
 	Embedding Embedding `mapstructure:"embedding" json:"embedding" yaml:"embedding"`          // Embedding 固定构建和查询使用的向量模型。
+}
+
+// Telemetry 描述当前进程的可选 OpenTelemetry 导出端点。
+type Telemetry struct {
+	OTLPEndpoint string `mapstructure:"otlp-endpoint" json:"otlp-endpoint" yaml:"otlp-endpoint"` // OTLPEndpoint 是 OTLP/HTTP Collector 地址；为空时禁用导出。
 }
 
 // JWT 描述登录令牌的签发策略。
@@ -157,6 +163,9 @@ func Load() (Server, error) {
 		return Server{}, err
 	}
 	if err := v.BindEnv("embedding.dimensions", "XIANYU_EMBEDDING_DIMENSIONS"); err != nil {
+		return Server{}, err
+	}
+	if err := v.BindEnv("telemetry.otlp-endpoint", "XIANYU_OTEL_EXPORTER_OTLP_ENDPOINT"); err != nil {
 		return Server{}, err
 	}
 	if err := v.ReadInConfig(); err != nil {

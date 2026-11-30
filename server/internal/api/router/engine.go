@@ -13,6 +13,7 @@ import (
 func (r *Router) Engine(jwt *security.JWT) *gin.Engine {
 	engine := gin.New()
 	engine.Use(middleware.GinRecovery(true))
+	engine.Use(middleware.OpenTelemetry())
 	if gin.Mode() == gin.DebugMode {
 		engine.Use(gin.Logger())
 	}

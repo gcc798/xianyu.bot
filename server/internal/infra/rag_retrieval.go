@@ -18,6 +18,9 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 )
 
@@ -87,8 +90,15 @@ func NewRAGRetrievalService(db *gorm.DB, vectorStore rag.VectorStore, settings c
 
 // Search 根据 owner、闲鱼账号和可选商品绑定解析已发布索引，再执行双路召回与证据预算裁剪。
 func (s *RAGRetrievalService) Search(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
+	ctx, span := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.search")
+	defer span.End()
 	runID := uuid.NewString()
 	result, searchErr := s.search(ctx, request)
+	span.SetAttributes(attribute.String("rag.profile_id", result.ProfileID), attribute.String("rag.status", result.Status), attribute.Int("rag.evidence_count", len(result.Evidence)))
+	if searchErr != nil {
+		span.RecordError(searchErr)
+		span.SetStatus(codes.Error, "retrieval failed")
+	}
 	if result.Evidence == nil {
 		result.Evidence = []rag.Evidence{}
 	}
@@ -102,8 +112,16 @@ func (s *RAGRetrievalService) Search(ctx context.Context, request RAGRetrievalRe
 
 // RankForEvaluation 执行不生成回答的授权检索，用于离线比较固定 Profile，不触发生成模型成本。
 func (s *RAGRetrievalService) RankForEvaluation(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
+	ctx, span := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.rank_for_evaluation")
+	defer span.End()
 	request.Query = strings.TrimSpace(request.Query)
-	return s.rank(ctx, request)
+	result, err := s.rank(ctx, request)
+	span.SetAttributes(attribute.String("rag.profile_id", result.ProfileID), attribute.Int("rag.evidence_count", len(result.Evidence)))
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "retrieval failed")
+	}
+	return result, err
 }
 
 func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
@@ -112,7 +130,13 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 		return result, err
 	}
 	answerStarted := time.Now()
-	answer, modelName, answerErr := s.generateAnswer(ctx, request.Query, result.Evidence)
+	answerCtx, span := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.answer_generation")
+	answer, modelName, answerErr := s.generateAnswer(answerCtx, request.Query, result.Evidence)
+	if answerErr != nil {
+		span.RecordError(answerErr)
+		span.SetStatus(codes.Error, "answer generation unavailable")
+	}
+	span.End()
 	result.TimingsMS["generation"] = time.Since(answerStarted).Milliseconds()
 	if answerErr != nil {
 		result.AnswerStatus = "unavailable"
@@ -178,7 +202,14 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 	if err != nil {
 		return RAGRetrievalResult{}, fmt.Errorf("创建查询 Embedding Provider: %w", err)
 	}
-	queryVectors, err := embedder.EmbedStrings(ctx, queries)
+	embeddingCtx, embeddingSpan := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.embedding")
+	queryVectors, err := embedder.EmbedStrings(embeddingCtx, queries)
+	if err != nil {
+		embeddingSpan.RecordError(err)
+		embeddingSpan.SetStatus(codes.Error, "embedding unavailable")
+	}
+	embeddingSpan.SetAttributes(attribute.Int("rag.query_count", len(queries)), attribute.String("rag.embedding_model", s.embedding.Model))
+	embeddingSpan.End()
 	if err != nil {
 		return RAGRetrievalResult{}, fmt.Errorf("%w: 查询 Embedding 失败", rag.ErrProviderUnavailable)
 	}
@@ -214,10 +245,14 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 	denseRankLists := make([][]rag.SearchHit, 0, len(queries)*len(indexes))
 	keywordRankLists := make([][]rag.SearchHit, 0, len(queries))
 	retrievalStarted := time.Now()
+	retrievalCtx, retrievalSpan := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.hybrid_retrieval")
 	for queryIndex, queryText := range queries {
 		for _, index := range indexes {
-			found, err := s.vectorStore.Search(ctx, rag.DenseSearch{Index: indexSpecs[index.ID], Vector: queryVectors[queryIndex], TopK: request.TopK, Scope: scope})
+			found, err := s.vectorStore.Search(retrievalCtx, rag.DenseSearch{Index: indexSpecs[index.ID], Vector: queryVectors[queryIndex], TopK: request.TopK, Scope: scope})
 			if err != nil {
+				retrievalSpan.RecordError(err)
+				retrievalSpan.SetStatus(codes.Error, "vector search failed")
+				retrievalSpan.End()
 				return RAGRetrievalResult{}, fmt.Errorf("Dense 检索索引 %s: %w", index.ID, err)
 			}
 			authorizedHits := make([]rag.SearchHit, 0, len(found))
@@ -231,12 +266,17 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 		}
 		variantRequest := request
 		variantRequest.Query = queryText
-		found, err := s.keywordSearch(ctx, variantRequest, versionIDs)
+		found, err := s.keywordSearch(retrievalCtx, variantRequest, versionIDs)
 		if err != nil {
+			retrievalSpan.RecordError(err)
+			retrievalSpan.SetStatus(codes.Error, "keyword search failed")
+			retrievalSpan.End()
 			return RAGRetrievalResult{}, err
 		}
 		keywordRankLists = append(keywordRankLists, found)
 	}
+	retrievalSpan.SetAttributes(attribute.Int("rag.index_count", len(indexes)), attribute.Int("rag.query_variant_count", len(queries)))
+	retrievalSpan.End()
 	timings["retrieval"] = time.Since(retrievalStarted).Milliseconds()
 	fused := fuseRAGRanksMany(denseRankLists, keywordRankLists, profile.RRFConstant)
 	degradations := []string{}

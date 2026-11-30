@@ -35,6 +35,15 @@ func run() (runErr error) {
 		return fmt.Errorf("加载 Worker 配置: %w", err)
 	}
 	zap.ReplaceGlobals(infra.Zap(settings.Log))
+	shutdownTelemetry, err := infra.InitTelemetry(ctx, "xianyu.bot/worker", settings.Telemetry)
+	if err != nil {
+		return fmt.Errorf("initialize OpenTelemetry: %w", err)
+	}
+	defer func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		runErr = errors.Join(runErr, shutdownTelemetry(shutdownContext))
+	}()
 	if err := infra.ValidateWorkerSettings(settings.Worker); err != nil {
 		return fmt.Errorf("校验 Worker 配置: %w", err)
 	}
