@@ -22,6 +22,8 @@ type ExperimentProfileResult struct {
 	LatencyMillis []int64            `json:"latencyMillis"`
 	P50LatencyMS  int64              `json:"p50LatencyMs"`
 	P95LatencyMS  int64              `json:"p95LatencyMs"`
+	ExecutionMS   float64            `json:"executionMs"`      // ExecutionMS 是该 Profile 全部查询检索阶段的墙钟毫秒数。
+	QueriesPerSec float64            `json:"queriesPerSecond"` // QueriesPerSec 是按检索阶段墙钟时间计算的平均吞吐。
 }
 
 // ExperimentReport 固定数据版本、核验状态和各检索策略的比较结果。
@@ -56,6 +58,7 @@ func RunRetrievalExperiment(ctx context.Context, dataset EvaluationDataset, prof
 		}
 		rankings := make(map[string][]RankedDocument, len(dataset.Queries))
 		profileResult := ExperimentProfileResult{Profile: profile, QueryCount: len(dataset.Queries), LatencyMillis: make([]int64, 0, len(dataset.Queries))}
+		executionStarted := time.Now()
 		for _, query := range dataset.Queries {
 			started := time.Now()
 			ranking, err := execute(ctx, profile, query)
@@ -65,6 +68,9 @@ func RunRetrievalExperiment(ctx context.Context, dataset EvaluationDataset, prof
 			}
 			rankings[query.ID] = ranking
 		}
+		executionDuration := time.Since(executionStarted)
+		profileResult.ExecutionMS = float64(executionDuration) / float64(time.Millisecond)
+		profileResult.QueriesPerSec = float64(profileResult.QueryCount) / executionDuration.Seconds()
 		for _, k := range ks {
 			metrics, err := EvaluateRetrieval(dataset.Qrels, rankings, k)
 			if err != nil {

@@ -32,6 +32,8 @@ func TestRunRetrievalExperimentPreservesDatasetReviewAndProfileSnapshots(t *test
 	require.Equal(t, 0.0, report.Profiles[1].Metrics[0].MRR)
 	require.Len(t, report.Profiles[0].LatencyMillis, 1)
 	require.Equal(t, report.Profiles[0].LatencyMillis[0], report.Profiles[0].P95LatencyMS)
+	require.Positive(t, report.Profiles[0].ExecutionMS)
+	require.Positive(t, report.Profiles[0].QueriesPerSec)
 }
 
 func TestRunRetrievalExperimentRejectsUnversionedProfile(t *testing.T) {
