@@ -596,7 +596,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 08 部分实现；入站消息事务 Outbox、独立客服队列、租约/重试/取消恢复、owner 隔离建议查询、低证据降级及人工草稿已实现并通过自动测试。客服专用 Profile/工具白名单/Agentic workflow、完整审批与发送轨迹、自动发送安全闭环仍未实现；真实账号和业务阈值不得用模拟验收替代。
+- [ ] Phase 08 部分实现；入站消息事务 Outbox、独立客服队列、租约/重试/取消恢复、owner 隔离建议查询、低证据降级及人工草稿已实现并通过自动测试。新增隔离 PostgreSQL/RabbitMQ 真实组件闭环测试：空库迁移后在同一事务写入入站消息、客服任务和 Outbox，经 Publisher Confirm、持久队列投递及 Worker 处理后任务进入 `ready`，越权 owner 查询不可见；执行器为 Mock，未连接闲鱼或发送消息。客服专用 Profile/工具白名单/Agentic workflow、完整审批与发送轨迹、自动发送安全闭环仍未实现；真实账号和业务阈值不得用模拟验收替代。
 
 ### Phase 09：RAG Evaluation 与 Benchmark
 

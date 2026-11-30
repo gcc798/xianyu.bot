@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/config"
+	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -320,6 +322,76 @@ func verifyConcurrentOutboxClaim(t *testing.T, db *gorm.DB, store *RAGTaskStore,
 		}
 	}
 	require.Len(t, claimed, 6)
+}
+
+func TestCustomerReplyTaskOutboxAndRabbitMQWorkerIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	rabbitURL := os.Getenv("TEST_RABBITMQ_URL")
+	if dsn == "" || rabbitURL == "" {
+		t.Skip("TEST_POSTGRES_DSN and TEST_RABBITMQ_URL are required")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	var databaseName string
+	require.NoError(t, db.Raw(`SELECT current_database()`).Scan(&databaseName).Error)
+	require.Contains(t, databaseName, "_test_", "集成测试只能使用名称包含 _test_ 的隔离数据库")
+	require.NoError(t, MigratePostgres(t.Context(), db))
+
+	brokerSettings := rabbitMQTestSettings(rabbitURL)
+	broker, err := OpenRabbitMQ(brokerSettings)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, broker.Close()) })
+	require.NoError(t, broker.DeclareRAGTopology(brokerSettings))
+
+	message := model.Message{
+		OwnerID: 7, AccountID: 9, PNMID: "integration-" + uuid.NewString(),
+		SessionID: "customer-reply-integration-" + uuid.NewString(), ContentType: 1,
+		Content: "商品有什么特点？", SenderUserID: "integration-buyer", MessageTime: time.Now().UnixMilli(),
+		Direction: "inbound", Source: "remote",
+	}
+	store := NewRAGTaskStore(db)
+	var task model.CustomerReplyTask
+	err = db.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&message).Error; err != nil {
+			return err
+		}
+		var createErr error
+		task, _, createErr = store.CreateCustomerReplyTaskInTransaction(t.Context(), tx, message)
+		return createErr
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.CustomerReplyTaskPending, task.Status)
+
+	consumer, err := broker.OpenCustomerReplyConsumer(t.Context(), "integration-customer-reply-"+uuid.NewString())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, consumer.Close()) })
+	published, err := RelayOutboxOnce(t.Context(), store, broker, workerTestSettings(), "customer-reply-relay-"+uuid.NewString())
+	require.NoError(t, err)
+	require.Equal(t, 1, published, "Outbox 必须在 Broker Confirm 后标记成功")
+	delivery := receiveRabbitDelivery(t, consumer.Deliveries)
+	require.Equal(t, rag.CustomerReplyTaskEventV1, delivery.Type)
+
+	var executions atomic.Int64
+	executor := func(_ context.Context, receivedTask model.CustomerReplyTask, trigger model.Message) (RAGRetrievalResult, error) {
+		require.Equal(t, task.ID, receivedTask.ID)
+		require.Equal(t, message.ID, trigger.ID)
+		executions.Add(1)
+		return RAGRetrievalResult{Status: "completed", AnswerStatus: "generated", Answer: "已核验建议", Evidence: []rag.Evidence{}}, nil
+	}
+	require.NoError(t, HandleCustomerReplyDelivery(t.Context(), store, broker, workerTestSettings(), "customer-reply-worker", executor, delivery))
+	completed, err := store.GetOwnedCustomerReplyTask(t.Context(), message.OwnerID, message.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.CustomerReplyTaskReady, completed.Status)
+	var result RAGRetrievalResult
+	require.NoError(t, json.Unmarshal(completed.Result, &result))
+	require.Equal(t, "generated", result.AnswerStatus)
+	require.Equal(t, "已核验建议", result.Answer)
+	require.EqualValues(t, 1, executions.Load())
+	_, err = store.GetOwnedCustomerReplyTask(t.Context(), message.OwnerID+1, message.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
 func workerTestSettings() config.Worker {
