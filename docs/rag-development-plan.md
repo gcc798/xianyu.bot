@@ -635,7 +635,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 **核心开发任务**：
 
 - [ ] 完善构建、检索、Agent、RabbitMQ、Provider 和资源消耗指标及 Dashboard。
-- [x] 接入可选 OTLP/HTTP Trace 导出、HTTP traceparent、RabbitMQ task header 传播、Worker 构建任务 Consumer Span，以及不含消息正文的客服建议消息/账号关联 Span；Agent/Event、审批及最终发送关联仍缺。
+- [x] 接入可选 OTLP/HTTP Trace 导出、HTTP traceparent、事务 Outbox 持久化 W3C Trace Context、Relay Producer Span、RabbitMQ task header 传播、Worker 构建/客服 Consumer Span，以及不含消息正文的客服建议消息/账号关联 Span；Agent/Event、Tool、审批及最终发送关联仍缺。
 - [ ] 完成凭据、日志、轨迹、Prompt、文档内容和错误消息的脱敏审计。
 - [ ] 完成提示注入、越权检索、恶意文档、超大文件、消息风暴和资源耗尽测试。
 - [ ] 完成备份恢复、死信处置、索引重建、Provider 故障、限流和容量压测。
@@ -659,9 +659,11 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **核心开发任务**：
 
-- [ ] 建立从上传、构建、发布、检索、客服回复到轨迹的端到端测试。
-- [ ] 验证空库初始化、现有库 Goose 升级、备份恢复、回滚和对象/索引清理。
-- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及 Server/Worker 镜像构建通过，当前运行栈未重启且 Worker `/ready`、Server `/health` 返回成功；隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。知识构建/检索全链路仍未验收。
+- [x] 在隔离 PostgreSQL/pgvector 和独立 Milvus Profile 上验证文本知识源→Pipeline→发布→授权检索；Embedding 使用本地 mock，不代替模型质量验收。
+- [ ] 验证文件上传、客服建议任务/Trace 的组合端到端流程，以及获得真实账号授权后的业务发送验收。
+- [x] 在隔离 pgvector PostgreSQL 验证空库 Goose 初始化、`202611200009→202611300018` 现有库升级，以及 PostgreSQL custom-format 逻辑备份恢复后版本/关键表一致。
+- [ ] 验证升级失败回退、生产备份策略、Milvus 数据恢复和对象/索引恢复一致性。
+- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及 Server/Worker 镜像构建通过，当前运行栈未重启且 Worker `/ready`、Server `/health` 返回成功；此前隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。文本知识构建/检索通过独立 Milvus 组件集成测试，完整容器栈和文件上传链路仍待验收。
 - [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
 - [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
 
@@ -689,8 +691,8 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 07 管理前端与检索实验室 | 部分实现 | - | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑 API 调用及检索运行 ID 展示已实现；`npm run check` 通过；独立浏览器登录页无控制台错误 | 无授权凭据，后台上传、绑定、解绑、构建、重试和检索真实后端流程未验收；显式回滚、逐阶段分数和 Token 用量缺失 |
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；结果仅保存为待审核建议，API owner 隔离，工作台轮询后预填草稿；实时库存/价格/订单/物流问题不走静态 RAG；本次新增耗尽重试后的过期租约终态回归测试 | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness、Token/成本指标、许可明确公开集和人工业务核验缺失 |
-| Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent、RabbitMQ 任务 Header 传播、Worker 构建消费 Span 和不含正文的客服建议消息/账号关联 Span 已实现，隐私回归测试及受影响 Go 测试/vet 通过 | 尚无完整 Agent/Event/审批/最终发送关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练和备份恢复演练 |
-| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化升级至 `017`（含客服任务表）通过新建隔离 pgvector PostgreSQL 实测；此前全仓 Go 测试/vet、前端格式/lint/build、默认/Milvus Compose 配置校验、Server/Worker 镜像构建通过；本轮 Server/Worker 镜像构建通过且未重启现有容器；此前当前栈健康检查与隔离 Milvus Server/Worker 健康/鉴权验证通过；新增 [RAG 部署与运维](rag-operations.md) | `009→017` 既有库升级、活动栈未切换 Provider、Milvus 知识构建到检索全链路、客服真实端到端、生产升级失败回滚及正式备份恢复演练未完成 |
+| Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent、Outbox W3C context 持久化与 Relay Producer Span、RabbitMQ Header 传播、Worker 构建/客服 Consumer Span 已实现；Trace Context round-trip 回归、全仓 Go 测试/vet 通过 | 尚无完整 Agent/Event/Tool/审批/最终发送关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练；备份恢复仅做隔离 PostgreSQL 逻辑恢复 |
+| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库初始化升级至 `018`、隔离现有库 `009→018` 升级均通过；独立 PostgreSQL custom-format 逻辑备份恢复到空目标库后 Goose 版本仍为 `018` 且 4 张关键表存在；隔离 pgvector 与独立 Milvus Profile 的文本 Pipeline 构建/发布/授权检索均通过；本轮全仓 Go 测试/vet、默认/Milvus Compose 解析、Server/Worker 镜像构建通过且未重启现有容器；当前栈 Server `/health`、Worker `/ready` 均返回 200；此前前端检查及隔离 Milvus Server/Worker 健康/鉴权通过；新增 [RAG 部署与运维](rag-operations.md) | Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级或正式演练；活动栈未切换 Provider、文件上传/客服完整端到端、升级失败回退、正式备份策略和 Milvus 数据恢复未完成 |
 
 ### 延后验证项
 
@@ -715,6 +717,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-27 | Phase 01 | PostgreSQL 19 默认向量镜像候选锁定为 pgvector 官方 PG19 镜像 | 临时容器已通过基础兼容性实测 | 正式 Compose 和迁移仍在 Phase 03/11 验证后落地 |
 | 2026-11-30 | Phase 08–11 | 增加人工审核客服 RAG 建议、已发布索引评估 CLI 语料 ID 预检和 RabbitMQ Trace Context 传播；按阶段提交 | 先交付可安全复用的自动化能力；缺少客服 Worker/发送授权、人工核验 Qrels、真实负载和正式恢复窗口时不能宣称阶段验收通过 | `ca7d99d`、`6917c77`、`4575214` 分别记录阶段实现；其余人工/外部验收继续保持未完成 |
 | 2026-11-30 | Phase 08 | 增加入站消息事务 Outbox、独立建议 Worker、owner 隔离状态 API、工作台结果轮询及过期租约重试上限恢复 | 消息写入和任务必须原子；建议 Worker 只能持久化人工审核结果，不能借用自动回复路径发送；崩溃于最后一次尝试时必须有确定终态 | 自动任务闭环已落地；客服专用 Agent workflow、完整发送审批轨迹和真实账号验收继续未完成 |
+| 2026-11-30 | Phase 10–11 | 在 Outbox 中保存 W3C Trace Context 并由 Relay 建立 Producer Span；验证 `009→018` 升级及隔离逻辑备份恢复 | 不持久化原请求 Trace Context 会让事务 Outbox 切断 HTTP/消息入站到 Worker 的异步 Trace；迁移及备份验证只能证明隔离环境能力 | W3C Header 不包含业务内容；完整 Agent/Tool/审批/发送 Trace、生产恢复演练及 Milvus 数据恢复仍未完成 |
 | 2026-11-27 | Phase 01 | Milvus 基础验证采用 3.0.5 Standalone 与官方 Go SDK v3 | 隔离 Compose 实测健康、持久化和权限过滤均通过 | 正式 Compose Profile、备份恢复和容量参数仍在 Phase 03/11 验证后落地 |
 | 2026-11-27 | Phase 01 | Apache Tika 3.3.0 作为 PDF/Office Sidecar 候选继续评估 | 合成中文 DOCX/PDF 基础提取通过，但尚无代表性复杂文档支持最终质量结论 | 不提前加入正式 Compose 或生产依赖，待真实样本与 Go 原生方案对比后决定 |
 | 2026-11-27 | Phase 01 | 平台知识使用零 owner，账号/商品知识强制使用真实 owner；Provider 错误统一支持 `errors.Is` 分类 | 避免共享知识伪装成用户数据，并让任务层无需匹配错误文本即可决定重建或重试 | VectorStore 实现和契约测试必须覆盖平台共享、租户隔离、索引冲突与暂时不可用 |
