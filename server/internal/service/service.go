@@ -63,6 +63,8 @@ func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, st
 	if len(ragSettings) > 0 {
 		knowledgeSettings = ragSettings[0]
 	}
+	knowledge := NewRAGKnowledge(db, knowledgeSettings)
+	messages.assistant = knowledge.Search
 	return &Service{
 		User:       NewUserService(db),
 		Dictionary: NewDictionaryService(db), DictionaryDetail: NewDictionaryDetailService(db), LoginLog: NewLoginLogService(db),
@@ -71,7 +73,7 @@ func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, st
 		QRLogin: NewQRLogin(root, accounts), WebSocket: webSocket, BusinessEvent: events,
 		TelegramAPI:  NewTelegramAPIConfig(db),
 		RAGTask:      NewRAGTask(db),
-		RAGKnowledge: NewRAGKnowledge(db, knowledgeSettings),
+		RAGKnowledge: knowledge,
 	}
 }
 

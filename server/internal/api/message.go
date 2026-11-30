@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strconv"
+
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
 	"github.com/gcc798/xianyu.bot/internal/model/response"
 	"github.com/gcc798/xianyu.bot/internal/security"
@@ -11,6 +13,28 @@ import (
 // MessageAPI 处理消息 HTTP 请求。
 type MessageAPI struct {
 	svc *service.Service // svc 提供业务能力。
+}
+
+// SuggestReply 依据当前会话可访问的知识生成客服建议，不会自动发送。
+// @Tags XyMessage
+// @Summary 生成带知识证据的人工回复建议
+// @Security ApiKeyAuth
+// @Produce application/json
+// @Param id path int true "入站消息 ID"
+// @Success 200 {object} response.Response{data=map[string]interface{},msg=string} "建议已生成或证据不足"
+// @Router /xy/message/{id}/suggestion [post]
+func (a *MessageAPI) SuggestReply(c *gin.Context) {
+	messageID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || messageID == 0 {
+		response.FailWithMessage("消息 ID 无效", c)
+		return
+	}
+	suggestion, err := a.svc.Message.SuggestReply(c.Request.Context(), security.GetUserID(c), uint(messageID))
+	if err != nil {
+		failAccount("生成客服建议失败", err, c)
+		return
+	}
+	response.OkWithDetailed(suggestion, "建议已生成", c)
 }
 
 // NewMessageAPI 创建 MessageAPI。

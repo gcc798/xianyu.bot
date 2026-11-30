@@ -20,7 +20,7 @@ import { messagesApi } from "../../../api/messages";
 import { productsApi } from "../../../api/products";
 import { dictionaryName, useDictionaryOptions } from "../../../hooks/useDictionaryOptions";
 import type { XianyuAccount } from "../../../models/account";
-import type { XianyuMessage } from "../../../models/message";
+import type { CustomerReplySuggestion, XianyuMessage } from "../../../models/message";
 import type { Product } from "../../../models/product";
 import { formatDateTime } from "../../../utils/format";
 import businessStyles from "../../../styles/business.module.css";
@@ -58,6 +58,8 @@ export function Component() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [replyTarget, setReplyTarget] = useState<XianyuMessage | null>(null);
+  const [replySuggestion, setReplySuggestion] = useState<CustomerReplySuggestion | null>(null);
+  const [suggestingMessageId, setSuggestingMessageId] = useState<number>();
   const [sending, setSending] = useState(false);
   const [replyForm] = Form.useForm<{ text: string }>();
 
@@ -134,10 +136,33 @@ export function Component() {
       await messagesApi.reply(replyTarget.ID, text.trim());
       message.success("消息已发送，会话已转为人工接管");
       setReplyTarget(null);
+      setReplySuggestion(null);
       replyForm.resetFields();
       await load();
     } finally {
       setSending(false);
+    }
+  };
+
+  const suggestReply = async (record: XianyuMessage) => {
+    setSuggestingMessageId(record.ID);
+    try {
+      const suggestion = await messagesApi.suggestReply(record.ID);
+      if (
+        suggestion.answerStatus !== "generated" ||
+        !suggestion.answer ||
+        suggestion.evidence.length === 0
+      ) {
+        message.warning("没有足够的知识证据生成建议，请人工回复或转交处理");
+        return;
+      }
+      setReplyTarget(record);
+      setReplySuggestion(suggestion);
+      replyForm.setFieldsValue({ text: suggestion.answer });
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : "客服建议生成失败");
+    } finally {
+      setSuggestingMessageId(undefined);
     }
   };
 
@@ -161,8 +186,18 @@ export function Component() {
       <Button
         type="link"
         className={pageStyles.linkButton}
+        loading={suggestingMessageId === record.ID}
+        disabled={record.direction !== "inbound" || record.contentType === 25}
+        onClick={() => void suggestReply(record)}
+      >
+        生成建议
+      </Button>
+      <Button
+        type="link"
+        className={pageStyles.linkButton}
         disabled={record.direction !== "inbound" || record.contentType === 25}
         onClick={() => {
+          setReplySuggestion(null);
           setReplyTarget(record);
           replyForm.setFieldsValue({ text: "" });
         }}
@@ -357,9 +392,46 @@ export function Component() {
         cancelText="取消"
         confirmLoading={sending}
         destroyOnHidden
-        onCancel={() => setReplyTarget(null)}
+        onCancel={() => {
+          setReplyTarget(null);
+          setReplySuggestion(null);
+        }}
         onOk={() => replyForm.submit()}
       >
+        {replySuggestion && (
+          <>
+            <Alert
+              type="info"
+              showIcon
+              title="以下为人工审核建议，不会自动发送"
+              style={{ marginBottom: 12 }}
+            />
+            <div
+              aria-label="回复建议引用"
+              style={{
+                maxHeight: 180,
+                overflowY: "auto",
+                marginBottom: 16,
+                borderTop: "1px solid #dce1e8",
+              }}
+            >
+              {replySuggestion.evidence.map((evidence) => (
+                <div
+                  key={evidence.chunkId}
+                  style={{ padding: "10px 0", borderBottom: "1px solid #dce1e8" }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                    <strong>{evidence.title || "知识证据"}</strong>
+                    <Tag>{evidence.source.scope}</Tag>
+                  </div>
+                  <div style={{ marginTop: 6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                    {evidence.content}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
         <Alert
           type="warning"
           showIcon

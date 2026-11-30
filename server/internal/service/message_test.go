@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
@@ -202,6 +203,42 @@ func TestManualReplyTakesOverAndRecordsConfirmedMessage(t *testing.T) {
 	list, _, err = service.List(t.Context(), 10, xyRequest.MessageSearch{})
 	require.NoError(t, err)
 	require.False(t, list[0].TakeoverActive)
+}
+
+func TestCustomerReplySuggestionUsesOwnedInboundMessageAndAuthorizedScope(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.Product{}, &model.Message{}))
+	account := model.Account{OwnerID: 10, Label: "客服建议账号", Status: "ready", Enabled: true}
+	require.NoError(t, db.Create(&account).Error)
+	product := model.Product{OwnerID: 10, AccountID: account.ID, ExternalProductID: "item-1", Title: "商品"}
+	require.NoError(t, db.Create(&product).Error)
+	inbound := model.Message{OwnerID: 10, AccountID: account.ID, PNMID: "inbound", SessionID: "session", ContentType: 1,
+		Content: "多久发货？", SenderUserID: "buyer", ExternalProductID: "item-1", Direction: "inbound", Source: "remote"}
+	outbound := model.Message{OwnerID: 10, AccountID: account.ID, PNMID: "outbound", SessionID: "session", ContentType: 1,
+		Content: "已经发货", SenderUserID: "seller", ExternalProductID: "item-1", Direction: "outbound", Source: "remote"}
+	require.NoError(t, db.Create(&inbound).Error)
+	require.NoError(t, db.Create(&outbound).Error)
+	calls := 0
+	service := &Message{db: db, assistant: func(_ context.Context, ownerID, accountID, productID uint, query string, topK, tokenBudget int) (infra.RAGRetrievalResult, error) {
+		calls++
+		require.Equal(t, uint(10), ownerID)
+		require.Equal(t, account.ID, accountID)
+		require.Equal(t, product.ID, productID)
+		require.Equal(t, "多久发货？", query)
+		require.Equal(t, customerSuggestionTopK, topK)
+		require.Equal(t, customerSuggestionTokenBudget, tokenBudget)
+		return infra.RAGRetrievalResult{AnswerStatus: "generated", Answer: "通常付款后发货"}, nil
+	}}
+
+	suggestion, err := service.SuggestReply(t.Context(), 10, inbound.ID)
+	require.NoError(t, err)
+	require.Equal(t, "通常付款后发货", suggestion.Answer)
+	_, err = service.SuggestReply(t.Context(), 11, inbound.ID)
+	require.Error(t, err)
+	_, err = service.SuggestReply(t.Context(), 10, outbound.ID)
+	require.ErrorContains(t, err, "入站文本")
+	require.Equal(t, 1, calls)
 }
 
 // fakeTextSender 是测试辅助类型。

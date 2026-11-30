@@ -17,6 +17,19 @@ export type XianyuMessage = {
   takeoverActive: boolean;
 };
 
+export type CustomerReplySuggestion = {
+  answerStatus: string;
+  answer?: string;
+  evidence: {
+    chunkId: string;
+    content: string;
+    title: string;
+    score: number;
+    source: { scope: string };
+  }[];
+  degradations: string[];
+};
+
 export type MessageSearch = {
   page: number;
   pageSize: number;

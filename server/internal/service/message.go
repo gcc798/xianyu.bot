@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
 	xyResponse "github.com/gcc798/xianyu.bot/internal/model/response"
@@ -19,6 +20,11 @@ import (
 
 // virtualProductFallbackReply 是虚拟商品未命中规则时的默认回复。
 const virtualProductFallbackReply = "虚拟商品，下单自动网盘发货"
+
+const (
+	customerSuggestionTopK        = 8
+	customerSuggestionTokenBudget = 1200
+)
 
 // textSender 描述消息服务需要的闲鱼文本发送能力。
 type textSender interface {
@@ -44,6 +50,8 @@ type deliveryPlanner interface {
 	Plan(context.Context, model.Order) error
 }
 
+type customerRAGSearch func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error)
+
 // PendingReply 保存内存中等待执行的会话回复。
 type PendingReply struct {
 	id     uint               // id 是持久化回复任务 ID。
@@ -52,15 +60,16 @@ type PendingReply struct {
 
 // Message 管理闲鱼消息入库、人工回复和自动回复调度。
 type Message struct {
-	root     context.Context         // root 控制后台回复任务生命周期。
-	db       *gorm.DB                // db 持久化消息、接管和回复任务。
-	events   *BusinessEvent          // events 记录消息业务结果。
-	sender   textSender              // sender 向闲鱼会话发送文本。
-	rules    replyResolver           // rules 匹配商品回复规则。
-	orders   orderRecorder           // orders 从消息提取并保存订单。
-	delivery deliveryPlanner         // delivery 为消息订单规划发货。
-	mu       sync.Mutex              // mu 保护 pending。
-	pending  map[string]PendingReply // pending 按账号和会话保存等待中的回复。
+	root      context.Context         // root 控制后台回复任务生命周期。
+	db        *gorm.DB                // db 持久化消息、接管和回复任务。
+	events    *BusinessEvent          // events 记录消息业务结果。
+	sender    textSender              // sender 向闲鱼会话发送文本。
+	rules     replyResolver           // rules 匹配商品回复规则。
+	orders    orderRecorder           // orders 从消息提取并保存订单。
+	delivery  deliveryPlanner         // delivery 为消息订单规划发货。
+	assistant customerRAGSearch       // assistant 按认证 owner 和账号/商品授权生成客服建议。
+	mu        sync.Mutex              // mu 保护 pending。
+	pending   map[string]PendingReply // pending 按账号和会话保存等待中的回复。
 }
 
 // NewMessage 创建消息服务并初始化后台回复队列。
@@ -285,6 +294,30 @@ func (s *Message) UpdateTakeover(ctx context.Context, ownerID uint, input xyRequ
 			DoUpdates: clause.Assignments(map[string]any{"active": input.Active, "updated_at": time.Now()}),
 		}).Create(&takeover).Error
 	})
+}
+
+// SuggestReply 为 owner 名下的入站文本消息生成带证据建议；此方法不排队、不发送消息。
+func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (infra.RAGRetrievalResult, error) {
+	if s.assistant == nil {
+		return infra.RAGRetrievalResult{}, errors.New("客服 RAG 检索配置未就绪")
+	}
+	item, err := s.ownedMessage(ctx, ownerID, messageID)
+	if err != nil {
+		return infra.RAGRetrievalResult{}, err
+	}
+	if item.Direction != "inbound" || item.ContentType != 1 || strings.TrimSpace(item.Content) == "" {
+		return infra.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
+	}
+	var productID uint
+	if item.ExternalProductID != "" {
+		err := s.db.WithContext(ctx).Model(&model.Product{}).Select("id").
+			Where("owner_id = ? AND account_id = ? AND external_product_id = ?", ownerID, item.AccountID, item.ExternalProductID).
+			Take(&productID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return infra.RAGRetrievalResult{}, fmt.Errorf("解析客服建议商品授权范围: %w", err)
+		}
+	}
+	return s.assistant(ctx, ownerID, item.AccountID, productID, item.Content, customerSuggestionTopK, customerSuggestionTokenBudget)
 }
 
 // Reply 接管目标会话、发送人工回复并保存本地出站记录。
