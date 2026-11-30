@@ -30,6 +30,14 @@ const (
 	RAGBuildRoutingKey = "rag.build"
 	// RAGBuildDeadRoutingKey 是构建任务死信的路由键。
 	RAGBuildDeadRoutingKey = "rag.build.dead"
+	// RAGCustomerReplyQueue 是客服建议 Worker 的主队列。
+	RAGCustomerReplyQueue = "xianyu.rag.customer.reply"
+	// RAGCustomerReplyRoutingKey 是客服建议任务的稳定路由键。
+	RAGCustomerReplyRoutingKey = "rag.customer.reply"
+	// RAGCustomerReplyDeadRoutingKey 是无法处理的客服任务死信路由键。
+	RAGCustomerReplyDeadRoutingKey = "rag.customer.reply.dead"
+	// RAGCustomerReplyRetryRoutingKey 选择客服任务短退避队列。
+	RAGCustomerReplyRetryRoutingKey = "rag.customer.reply.retry.short"
 
 	// RAGRetryShortRoutingKey 选择短退避队列。
 	RAGRetryShortRoutingKey = "rag.build.retry.short"
@@ -40,10 +48,12 @@ const (
 )
 
 const (
-	ragBuildRetryShortQueue  = "xianyu.rag.build.retry.short"
-	ragBuildRetryMediumQueue = "xianyu.rag.build.retry.medium"
-	ragBuildRetryLongQueue   = "xianyu.rag.build.retry.long"
-	ragBuildDeadQueue        = "xianyu.rag.build.dead"
+	ragBuildRetryShortQueue    = "xianyu.rag.build.retry.short"
+	ragBuildRetryMediumQueue   = "xianyu.rag.build.retry.medium"
+	ragBuildRetryLongQueue     = "xianyu.rag.build.retry.long"
+	ragBuildDeadQueue          = "xianyu.rag.build.dead"
+	ragCustomerReplyDeadQueue  = "xianyu.rag.customer.reply.dead"
+	ragCustomerReplyRetryQueue = "xianyu.rag.customer.reply.retry.short"
 )
 
 // RabbitMQ 持有发布专用连接和启用 Confirm 的 Channel。
@@ -146,6 +156,27 @@ func (b *RabbitMQ) DeclareRAGTopology(settings config.RabbitMQ) error {
 	if err := b.publisher.QueueBind(RAGBuildQueue, RAGBuildRoutingKey, RAGTaskExchange, false, nil); err != nil {
 		return fmt.Errorf("绑定 RAG 构建主队列: %w", err)
 	}
+	customerReplyArgs := amqp.Table{
+		"x-dead-letter-exchange":    RAGDeadExchange,
+		"x-dead-letter-routing-key": RAGCustomerReplyDeadRoutingKey,
+	}
+	if _, err := b.publisher.QueueDeclare(RAGCustomerReplyQueue, true, false, false, false, customerReplyArgs); err != nil {
+		return fmt.Errorf("声明客服建议主队列: %w", err)
+	}
+	if err := b.publisher.QueueBind(RAGCustomerReplyQueue, RAGCustomerReplyRoutingKey, RAGTaskExchange, false, nil); err != nil {
+		return fmt.Errorf("绑定客服建议主队列: %w", err)
+	}
+	customerReplyRetryArgs := amqp.Table{
+		"x-message-ttl":             int64(settings.RetryShortTTLSeconds) * int64(time.Second/time.Millisecond),
+		"x-dead-letter-exchange":    RAGTaskExchange,
+		"x-dead-letter-routing-key": RAGCustomerReplyRoutingKey,
+	}
+	if _, err := b.publisher.QueueDeclare(ragCustomerReplyRetryQueue, true, false, false, false, customerReplyRetryArgs); err != nil {
+		return fmt.Errorf("声明客服建议重试队列: %w", err)
+	}
+	if err := b.publisher.QueueBind(ragCustomerReplyRetryQueue, RAGCustomerReplyRetryRoutingKey, RAGRetryExchange, false, nil); err != nil {
+		return fmt.Errorf("绑定客服建议重试队列: %w", err)
+	}
 
 	retries := []struct {
 		queue      string
@@ -176,6 +207,12 @@ func (b *RabbitMQ) DeclareRAGTopology(settings config.RabbitMQ) error {
 	if err := b.publisher.QueueBind(ragBuildDeadQueue, RAGBuildDeadRoutingKey, RAGDeadExchange, false, nil); err != nil {
 		return fmt.Errorf("绑定 RAG 构建死信队列: %w", err)
 	}
+	if _, err := b.publisher.QueueDeclare(ragCustomerReplyDeadQueue, true, false, false, false, nil); err != nil {
+		return fmt.Errorf("声明客服建议死信队列: %w", err)
+	}
+	if err := b.publisher.QueueBind(ragCustomerReplyDeadQueue, RAGCustomerReplyDeadRoutingKey, RAGDeadExchange, false, nil); err != nil {
+		return fmt.Errorf("绑定客服建议死信队列: %w", err)
+	}
 	return nil
 }
 
@@ -187,7 +224,10 @@ func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) e
 	if strings.TrimSpace(message.ID) == "" || strings.TrimSpace(message.Type) == "" || strings.TrimSpace(message.RoutingKey) == "" {
 		return errors.New("RabbitMQ 任务消息缺少 ID、类型或路由键")
 	}
-	if !slices.Contains([]string{RAGBuildRoutingKey, RAGRetryShortRoutingKey, RAGRetryMediumRoutingKey, RAGRetryLongRoutingKey, RAGBuildDeadRoutingKey}, message.RoutingKey) {
+	if !slices.Contains([]string{
+		RAGBuildRoutingKey, RAGRetryShortRoutingKey, RAGRetryMediumRoutingKey, RAGRetryLongRoutingKey,
+		RAGBuildDeadRoutingKey, RAGCustomerReplyRoutingKey, RAGCustomerReplyDeadRoutingKey, RAGCustomerReplyRetryRoutingKey,
+	}, message.RoutingKey) {
 		return fmt.Errorf("RabbitMQ 不支持任务路由键: %s", message.RoutingKey)
 	}
 	if len(message.Body) == 0 {
@@ -200,9 +240,9 @@ func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) e
 	publishCtx, cancel := context.WithTimeout(ctx, b.publishTimeout)
 	defer cancel()
 	exchange := RAGTaskExchange
-	if strings.HasPrefix(message.RoutingKey, "rag.build.retry.") {
+	if strings.HasPrefix(message.RoutingKey, "rag.build.retry.") || message.RoutingKey == RAGCustomerReplyRetryRoutingKey {
 		exchange = RAGRetryExchange
-	} else if message.RoutingKey == RAGBuildDeadRoutingKey {
+	} else if strings.HasSuffix(message.RoutingKey, ".dead") {
 		exchange = RAGDeadExchange
 	}
 	confirmation, err := b.publisher.PublishWithDeferredConfirmWithContext(
@@ -262,11 +302,20 @@ func extractTraceContext(ctx context.Context, headers amqp.Table) context.Contex
 
 // OpenBuildConsumer 创建使用独立连接、固定 Prefetch 和手动 Ack 的构建任务 Consumer。
 func (b *RabbitMQ) OpenBuildConsumer(ctx context.Context, consumerName string) (*RabbitConsumer, error) {
+	return b.openConsumer(ctx, consumerName, RAGBuildQueue, "xianyu-rag-build-consumer")
+}
+
+// OpenCustomerReplyConsumer 创建客服建议队列的独立手动确认 Consumer。
+func (b *RabbitMQ) OpenCustomerReplyConsumer(ctx context.Context, consumerName string) (*RabbitConsumer, error) {
+	return b.openConsumer(ctx, consumerName, RAGCustomerReplyQueue, "xianyu-rag-customer-reply-consumer")
+}
+
+func (b *RabbitMQ) openConsumer(ctx context.Context, consumerName, queueName, connectionName string) (*RabbitConsumer, error) {
 	if b == nil || strings.TrimSpace(b.url) == "" {
 		return nil, errors.New("RabbitMQ 消费连接配置为空")
 	}
 	properties := amqp.NewConnectionProperties()
-	properties.SetClientConnectionName("xianyu-rag-worker-consumer")
+	properties.SetClientConnectionName(connectionName)
 	connection, err := amqp.DialConfig(b.url, amqp.Config{
 		Properties: properties,
 		Recovery:   new(amqp.Recovery),
@@ -284,11 +333,11 @@ func (b *RabbitMQ) OpenBuildConsumer(ctx context.Context, consumerName string) (
 		_ = connection.Close()
 		return nil, fmt.Errorf("设置 RabbitMQ Consumer Prefetch: %w", err)
 	}
-	deliveries, err := channel.ConsumeWithContext(ctx, RAGBuildQueue, consumerName, false, false, false, false, nil)
+	deliveries, err := channel.ConsumeWithContext(ctx, queueName, consumerName, false, false, false, false, nil)
 	if err != nil {
 		_ = channel.Close()
 		_ = connection.Close()
-		return nil, fmt.Errorf("启动 RabbitMQ 构建任务 Consumer: %w", err)
+		return nil, fmt.Errorf("启动 RabbitMQ Consumer: %w", err)
 	}
 	return &RabbitConsumer{Deliveries: deliveries, connection: connection, channel: channel}, nil
 }

@@ -37,6 +37,28 @@ func (a *MessageAPI) SuggestReply(c *gin.Context) {
 	response.OkWithDetailed(suggestion, "建议已生成", c)
 }
 
+// CustomerReplyTask 查询消息对应的异步客服建议任务状态。
+// @Tags XyMessage
+// @Summary 查询人工审核客服建议任务
+// @Security ApiKeyAuth
+// @Produce application/json
+// @Param id path int true "入站消息 ID"
+// @Success 200 {object} response.Response{data=model.CustomerReplyTask,msg=string}
+// @Router /xy/message/{id}/customer-task [get]
+func (a *MessageAPI) CustomerReplyTask(c *gin.Context) {
+	messageID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || messageID == 0 {
+		response.FailWithMessage("消息 ID 无效", c)
+		return
+	}
+	task, err := a.svc.Message.CustomerReplyTask(c.Request.Context(), security.GetUserID(c), uint(messageID))
+	if err != nil {
+		failAccount("查询客服建议任务失败", err, c)
+		return
+	}
+	response.OkWithDetailed(task, "客服建议任务状态", c)
+}
+
 // NewMessageAPI 创建 MessageAPI。
 func NewMessageAPI(svc *service.Service) *MessageAPI { return &MessageAPI{svc: svc} }
 

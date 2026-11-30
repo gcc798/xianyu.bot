@@ -21,4 +21,5 @@ func (r *MessageRouter) Init(group *gin.RouterGroup) {
 	write.POST("reply", r.api.Message.Reply)
 	write.PUT("takeover", r.api.Message.UpdateTakeover)
 	write.POST(":id/suggestion", r.api.Message.SuggestReply)
+	read.GET(":id/customer-task", r.api.Message.CustomerReplyTask)
 }

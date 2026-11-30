@@ -1,5 +1,10 @@
 import type { EmptyResponse, PageResult } from "../models/http";
-import type { CustomerReplySuggestion, MessageSearch, XianyuMessage } from "../models/message";
+import type {
+  CustomerReplySuggestion,
+  CustomerReplyTask,
+  MessageSearch,
+  XianyuMessage,
+} from "../models/message";
 import { queryString, request } from "./client";
 
 export const messagesApi = {
@@ -12,6 +17,8 @@ export const messagesApi = {
     }),
   suggestReply: (messageId: number) =>
     request<CustomerReplySuggestion>(`/xy/message/${messageId}/suggestion`, { method: "POST" }),
+  customerReplyTask: (messageId: number) =>
+    request<CustomerReplyTask>(`/xy/message/${messageId}/customer-task`),
   updateTakeover: (messageId: number, active: boolean) =>
     request<EmptyResponse>("/xy/message/takeover", {
       method: "PUT",

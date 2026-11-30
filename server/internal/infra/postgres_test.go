@@ -32,7 +32,7 @@ func TestMigratePostgresInitializesEmptyDatabase(t *testing.T) {
 
 	var version int64
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611300015), version)
+	require.Equal(t, int64(202611300017), version)
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[
 		'agent_config', 'agent_events', 'agent_messages', 'agent_run_tools', 'agent_runs', 'agent_sessions', 'agent_models',
@@ -64,9 +64,9 @@ func TestMigratePostgresInitializesEmptyDatabase(t *testing.T) {
 	)`).Scan(&hasFailureDetails).Error)
 	require.True(t, hasFailureDetails)
 	var ragAsyncTableCount int
-	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY['rag_build_tasks', 'rag_outbox']) AS table_name
+	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY['rag_build_tasks', 'rag_outbox', 'xy_customer_reply_tasks']) AS table_name
 		WHERE to_regclass('public.' || table_name) IS NOT NULL`).Scan(&ragAsyncTableCount).Error)
-	require.Equal(t, 2, ragAsyncTableCount)
+	require.Equal(t, 3, ragAsyncTableCount)
 	var orderStatusCount int64
 	require.NoError(t, db.Raw(`SELECT count(*) FROM s_dict_detail d
 		JOIN s_dict s ON s.id = d.sys_dictionary_id
@@ -90,7 +90,7 @@ func TestMigratePostgresRenamesLegacyDomainTables(t *testing.T) {
 	require.Equal(t, int64(202611200009), version, "upgrade DSN must contain the legacy schema")
 	require.NoError(t, MigratePostgres(t.Context(), db))
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611300015), version)
+	require.Equal(t, int64(202611300017), version)
 
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[

@@ -2,12 +2,14 @@ package infra
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -111,6 +113,378 @@ func createBuildTaskInTransaction(ctx context.Context, tx *gorm.DB, request rag.
 		return rag.BuildTask{}, false, fmt.Errorf("创建 RAG Outbox: %w", result.Error)
 	}
 	return task, true, nil
+}
+
+// CreateCustomerReplyTaskInTransaction 在消息入库事务中幂等创建客服建议任务和 Outbox。
+func (s *RAGTaskStore) CreateCustomerReplyTaskInTransaction(ctx context.Context, tx *gorm.DB, message model.Message) (model.CustomerReplyTask, bool, error) {
+	if s == nil || s.db == nil || tx == nil {
+		return model.CustomerReplyTask{}, false, errors.New("客服任务存储或事务未初始化")
+	}
+	if message.OwnerID == 0 || message.AccountID == 0 || message.ID == 0 ||
+		strings.TrimSpace(message.SessionID) == "" || message.Direction != "inbound" || message.ContentType != 1 {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("%w: 客服任务需要有效的入站文本消息和会话", rag.ErrInvalidRequest)
+	}
+	tx = tx.WithContext(ctx)
+	if tx.Dialector.Name() == "postgres" {
+		lockKey := strconv.FormatUint(uint64(message.AccountID), 10) + ":" + message.SessionID
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", lockKey).Error; err != nil {
+			return model.CustomerReplyTask{}, false, fmt.Errorf("串行化客服会话任务: %w", err)
+		}
+	}
+	var productID uint
+	if message.ExternalProductID != "" {
+		productResult := tx.Table("xy_products").Select("id").
+			Where("owner_id = ? AND account_id = ? AND external_product_id = ? AND deleted_at IS NULL",
+				message.OwnerID, message.AccountID, message.ExternalProductID).
+			Take(&productID)
+		if productResult.Error != nil && !errors.Is(productResult.Error, gorm.ErrRecordNotFound) {
+			return model.CustomerReplyTask{}, false, fmt.Errorf("解析客服任务商品授权范围: %w", productResult.Error)
+		}
+	}
+	created := tx.Exec(`INSERT INTO xy_customer_reply_tasks (
+			owner_id, account_id, product_id, message_id, message_time, session_id, status, max_attempts
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 3)
+		ON CONFLICT (message_id) DO NOTHING`,
+		message.OwnerID, message.AccountID, productID, message.ID, message.MessageTime, message.SessionID, model.CustomerReplyTaskPending,
+	)
+	if created.Error != nil {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("创建客服建议任务: %w", created.Error)
+	}
+	var task model.CustomerReplyTask
+	if err := tx.Raw(`SELECT * FROM xy_customer_reply_tasks WHERE message_id = ?`, message.ID).Scan(&task).Error; err != nil {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("读取客服建议任务: %w", err)
+	}
+	if task.ID == 0 {
+		return model.CustomerReplyTask{}, false, errors.New("客服建议任务创建后不可见")
+	}
+	if task.OwnerID != message.OwnerID || task.AccountID != message.AccountID || task.ProductID != productID || task.SessionID != message.SessionID {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("%w: 入站消息已关联到不同客服任务范围", rag.ErrInvalidRequest)
+	}
+	if created.RowsAffected == 0 {
+		return task, false, nil
+	}
+	var newerCount int64
+	if err := tx.Model(&model.CustomerReplyTask{}).
+		Where("account_id = ? AND session_id = ? AND (message_time > ? OR (message_time = ? AND message_id > ?)) AND status <> ?",
+			message.AccountID, message.SessionID, message.MessageTime, message.MessageTime, message.ID, model.CustomerReplyTaskCancelled).
+		Count(&newerCount).Error; err != nil {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("检查同会话更新任务: %w", err)
+	}
+	if newerCount > 0 {
+		now := time.Now().UTC()
+		if err := tx.Model(&model.CustomerReplyTask{}).Where("id = ?", task.ID).
+			Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": now}).Error; err != nil {
+			return model.CustomerReplyTask{}, false, fmt.Errorf("取消过期客服任务: %w", err)
+		}
+		task.Status = model.CustomerReplyTaskCancelled
+		return task, true, nil
+	}
+	if err := tx.Model(&model.CustomerReplyTask{}).
+		Where("account_id = ? AND session_id = ? AND (message_time < ? OR (message_time = ? AND message_id < ?)) AND status IN ?",
+			message.AccountID, message.SessionID, message.MessageTime, message.MessageTime, message.ID,
+			[]string{model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning, model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman}).
+		Updates(map[string]any{
+			"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC(),
+		}).Error; err != nil {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("取消同会话旧客服任务: %w", err)
+	}
+	payload, err := rag.EncodeCustomerReplyTaskMessage(rag.CustomerReplyTaskMessage{
+		SchemaVersion: rag.CustomerReplyTaskSchemaV1, TaskID: int64(task.ID), MessageID: int64(message.ID),
+	})
+	if err != nil {
+		return model.CustomerReplyTask{}, false, err
+	}
+	outboxKey := "customer-reply-task:" + strconv.FormatUint(uint64(task.ID), 10) + ":v1"
+	payloadPlaceholder := "?"
+	if tx.Dialector.Name() == "postgres" {
+		payloadPlaceholder = "?::jsonb"
+	}
+	outboxQuery := `INSERT INTO rag_outbox (
+			idempotency_key, aggregate_type, aggregate_id, event_type, schema_version,
+			routing_key, payload, status
+		) VALUES (?, 'customer_reply_task', ?, ?, ?, ?, ` + payloadPlaceholder + `, ?)`
+	if err := tx.Exec(outboxQuery,
+		outboxKey, strconv.FormatUint(uint64(task.ID), 10), rag.CustomerReplyTaskEventV1,
+		rag.CustomerReplyTaskSchemaV1, RAGCustomerReplyRoutingKey, string(payload), outboxPending,
+	).Error; err != nil {
+		return model.CustomerReplyTask{}, false, fmt.Errorf("创建客服任务 Outbox: %w", err)
+	}
+	return task, true, nil
+}
+
+type customerReplyTaskClaim struct {
+	State rag.CustomerReplyTaskClaimState
+	Task  model.CustomerReplyTask
+}
+
+// ClaimCustomerReplyTask 原子领取任务并确认 Outbox 消息中的消息 ID 与数据库事实一致。
+func (s *RAGTaskStore) ClaimCustomerReplyTask(ctx context.Context, taskID, messageID int64, workerID string, lease time.Duration) (customerReplyTaskClaim, error) {
+	if taskID <= 0 || messageID <= 0 {
+		return customerReplyTaskClaim{}, rag.ErrInvalidRequest
+	}
+	if err := validateLeaseOwner(workerID, lease); err != nil {
+		return customerReplyTaskClaim{}, err
+	}
+	var task model.CustomerReplyTask
+	result := s.db.WithContext(ctx).Raw(`UPDATE xy_customer_reply_tasks
+		SET status = ?, lease_owner = ?, lease_expires_at = ?, attempt_count = attempt_count + 1,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND message_id = ? AND cancel_requested = FALSE
+		  AND (status = ? OR (status = ? AND lease_expires_at < CURRENT_TIMESTAMP))
+		  AND attempt_count < max_attempts
+		RETURNING *`,
+		model.CustomerReplyTaskRunning, workerID, time.Now().UTC().Add(lease), taskID, messageID,
+		model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning,
+	).Scan(&task)
+	if result.Error != nil {
+		return customerReplyTaskClaim{}, fmt.Errorf("领取客服建议任务: %w", result.Error)
+	}
+	if result.RowsAffected == 1 {
+		return customerReplyTaskClaim{State: rag.CustomerReplyTaskClaimed, Task: task}, nil
+	}
+	if err := s.db.WithContext(ctx).Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
+		return customerReplyTaskClaim{}, fmt.Errorf("读取客服建议任务状态: %w", err)
+	}
+	if task.ID == 0 {
+		return customerReplyTaskClaim{}, gorm.ErrRecordNotFound
+	}
+	if int64(task.MessageID) != messageID {
+		return customerReplyTaskClaim{}, fmt.Errorf("%w: 客服任务消息与数据库任务不匹配", rag.ErrInvalidRequest)
+	}
+	if task.CancelRequested || task.Status == model.CustomerReplyTaskCancelled || task.Status == model.CustomerReplyTaskFailed ||
+		task.Status == model.CustomerReplyTaskReady || task.Status == model.CustomerReplyTaskNeedsHuman {
+		return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+	}
+	if task.Status == model.CustomerReplyTaskRunning {
+		if task.AttemptCount >= task.MaxAttempts && task.LeaseExpiresAt != nil && !task.LeaseExpiresAt.After(time.Now()) {
+			result := s.db.WithContext(ctx).Exec(`UPDATE xy_customer_reply_tasks
+				SET status = ?, error_code = ?, completed_at = CURRENT_TIMESTAMP,
+					lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
+				WHERE id = ? AND status = ? AND attempt_count >= max_attempts AND lease_expires_at <= ?`,
+				model.CustomerReplyTaskFailed, "attempts_exhausted", task.ID, model.CustomerReplyTaskRunning, time.Now().UTC())
+			if result.Error != nil {
+				return customerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
+			}
+			if result.RowsAffected == 1 {
+				task.Status = model.CustomerReplyTaskFailed
+				task.ErrorCode = "attempts_exhausted"
+				task.LeaseOwner = ""
+				task.LeaseExpiresAt = nil
+				return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+			}
+		}
+		return customerReplyTaskClaim{State: rag.CustomerReplyTaskBusy, Task: task}, nil
+	}
+	if task.AttemptCount >= task.MaxAttempts {
+		result := s.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskPending).
+			Updates(map[string]any{"status": model.CustomerReplyTaskFailed, "error_code": "attempts_exhausted", "completed_at": time.Now().UTC()})
+		if result.Error != nil {
+			return customerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
+		}
+		if result.RowsAffected == 1 {
+			task.Status = model.CustomerReplyTaskFailed
+			task.ErrorCode = "attempts_exhausted"
+		}
+		return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+	}
+	return customerReplyTaskClaim{}, fmt.Errorf("客服建议任务处于不可领取状态 %q", task.Status)
+}
+
+// LoadCustomerReplyMessage 只返回任务 owner、账号及会话均匹配的入站文本。
+func (s *RAGTaskStore) LoadCustomerReplyMessage(ctx context.Context, task model.CustomerReplyTask) (model.Message, error) {
+	var message model.Message
+	err := s.db.WithContext(ctx).Where(
+		"id = ? AND owner_id = ? AND account_id = ? AND session_id = ? AND direction = ? AND content_type = ?",
+		task.MessageID, task.OwnerID, task.AccountID, task.SessionID, "inbound", 1,
+	).First(&message).Error
+	if err != nil {
+		return model.Message{}, fmt.Errorf("读取客服建议触发消息: %w", err)
+	}
+	return message, nil
+}
+
+// HeartbeatCustomerReplyTask 续租任务并在人工接管或新消息取消时停止模型调用。
+func (s *RAGTaskStore) HeartbeatCustomerReplyTask(ctx context.Context, taskID uint, workerID string, lease time.Duration) error {
+	if err := validateLeaseOwner(workerID, lease); err != nil {
+		return err
+	}
+	result := s.db.WithContext(ctx).Exec(`UPDATE xy_customer_reply_tasks
+		SET lease_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND status = ? AND lease_owner = ? AND cancel_requested = FALSE`,
+		time.Now().UTC().Add(lease), taskID, model.CustomerReplyTaskRunning, workerID,
+	)
+	if result.Error != nil {
+		return fmt.Errorf("续租客服建议任务: %w", result.Error)
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	var task model.CustomerReplyTask
+	if err := s.db.WithContext(ctx).Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
+		return fmt.Errorf("确认客服任务取消状态: %w", err)
+	}
+	if task.ID != 0 && task.Status == model.CustomerReplyTaskRunning && task.LeaseOwner == workerID && task.CancelRequested {
+		return rag.ErrTaskCancellationRequested
+	}
+	return rag.ErrTaskLeaseLost
+}
+
+// ReleaseCustomerReplyTask 进程正常关闭或取消时释放租约，不消耗任务重试预算。
+func (s *RAGTaskStore) ReleaseCustomerReplyTask(ctx context.Context, taskID uint, workerID string) error {
+	result := s.db.WithContext(ctx).Exec(`UPDATE xy_customer_reply_tasks
+		SET status = ?, attempt_count = CASE WHEN attempt_count > 0 THEN attempt_count - 1 ELSE 0 END,
+			lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND status = ? AND lease_owner = ? AND cancel_requested = FALSE`,
+		model.CustomerReplyTaskPending, taskID, model.CustomerReplyTaskRunning, workerID,
+	)
+	if result.Error != nil {
+		return fmt.Errorf("释放客服建议任务租约: %w", result.Error)
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	return rag.ErrTaskLeaseLost
+}
+
+// CompleteCustomerReplyTask 仅保存当前有效租约产生的待审核建议，不触发任何闲鱼发送操作。
+func (s *RAGTaskStore) CompleteCustomerReplyTask(ctx context.Context, taskID uint, workerID, status string, resultJSON []byte) error {
+	if (status != model.CustomerReplyTaskReady && status != model.CustomerReplyTaskNeedsHuman) || !json.Valid(resultJSON) {
+		return rag.ErrInvalidRequest
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task model.CustomerReplyTask
+		if err := tx.Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
+			return fmt.Errorf("锁定客服建议任务结果: %w", err)
+		}
+		if task.ID == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if tx.Dialector.Name() == "postgres" {
+			lockKey := strconv.FormatUint(uint64(task.AccountID), 10) + ":" + task.SessionID
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", lockKey).Error; err != nil {
+				return fmt.Errorf("锁定待完成客服会话: %w", err)
+			}
+			if err := tx.Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ? FOR UPDATE`, taskID).Scan(&task).Error; err != nil {
+				return fmt.Errorf("锁定待完成客服任务: %w", err)
+			}
+		} else if err := tx.Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
+			return fmt.Errorf("读取待完成客服任务: %w", err)
+		}
+		if task.Status != model.CustomerReplyTaskRunning || task.LeaseOwner != workerID || task.CancelRequested {
+			return rag.ErrTaskLeaseLost
+		}
+		var blockedCount int64
+		if err := tx.Model(&model.CustomerReplyTask{}).
+			Where("account_id = ? AND session_id = ? AND (message_time > ? OR (message_time = ? AND message_id > ?)) AND status IN ?",
+				task.AccountID, task.SessionID, task.MessageTime, task.MessageTime, task.MessageID,
+				[]string{model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning, model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman}).
+			Count(&blockedCount).Error; err != nil {
+			return fmt.Errorf("复核会话最新客服任务: %w", err)
+		}
+		var takeoverCount int64
+		if err := tx.Model(&model.ConversationTakeover{}).
+			Where("owner_id = ? AND account_id = ? AND session_id = ? AND active = TRUE", task.OwnerID, task.AccountID, task.SessionID).
+			Count(&takeoverCount).Error; err != nil {
+			return fmt.Errorf("复核客服会话人工接管: %w", err)
+		}
+		if blockedCount > 0 || takeoverCount > 0 {
+			if err := tx.Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ? AND lease_owner = ?", taskID, model.CustomerReplyTaskRunning, workerID).
+				Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC()}).Error; err != nil {
+				return fmt.Errorf("取消失效客服建议: %w", err)
+			}
+			return rag.ErrTaskCancellationRequested
+		}
+		placeholder := "?"
+		if tx.Dialector.Name() == "postgres" {
+			placeholder = "?::jsonb"
+		}
+		query := `UPDATE xy_customer_reply_tasks
+			SET status = ?, result = ` + placeholder + `, error_code = NULL, completed_at = CURRENT_TIMESTAMP,
+				lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND status = ? AND lease_owner = ? AND cancel_requested = FALSE`
+		return expectLeaseUpdate(tx.Exec(query, status, string(resultJSON), taskID, model.CustomerReplyTaskRunning, workerID), "完成客服建议任务")
+	})
+}
+
+// FailCustomerReplyTask 安全分类失败原因，并依据任务预算决定重试或结束。
+func (s *RAGTaskStore) FailCustomerReplyTask(ctx context.Context, taskID uint, workerID, errorCode string, retryable bool) (bool, error) {
+	if strings.TrimSpace(errorCode) == "" {
+		return false, errors.New("客服任务失败缺少稳定错误分类")
+	}
+	var retry bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task model.CustomerReplyTask
+		lockSuffix := ""
+		if tx.Dialector.Name() == "postgres" {
+			lockSuffix = " FOR UPDATE"
+		}
+		if err := tx.Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`+lockSuffix, taskID).Scan(&task).Error; err != nil {
+			return fmt.Errorf("锁定客服建议任务: %w", err)
+		}
+		if task.ID == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if task.Status != model.CustomerReplyTaskRunning || task.LeaseOwner != workerID {
+			return rag.ErrTaskLeaseLost
+		}
+		retry = retryable && task.AttemptCount < task.MaxAttempts && !task.CancelRequested
+		status := model.CustomerReplyTaskFailed
+		var completedAt any = time.Now().UTC()
+		if retry {
+			status = model.CustomerReplyTaskPending
+			completedAt = nil
+		} else if task.CancelRequested {
+			status = model.CustomerReplyTaskCancelled
+		}
+		result := tx.Exec(`UPDATE xy_customer_reply_tasks
+			SET status = ?, error_code = ?, completed_at = ?, lease_owner = NULL, lease_expires_at = NULL,
+				updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND status = ? AND lease_owner = ?`,
+			status, errorCode, completedAt, taskID, model.CustomerReplyTaskRunning, workerID,
+		)
+		return expectLeaseUpdate(result, "记录客服建议任务失败")
+	})
+	if err != nil {
+		return false, err
+	}
+	return retry, nil
+}
+
+// CancelCustomerReplyTasksForConversation 取消会话中尚未发送或仍在生成的客服任务。
+func (s *RAGTaskStore) CancelCustomerReplyTasksForConversation(ctx context.Context, tx *gorm.DB, accountID uint, sessionID string) error {
+	if s == nil || s.db == nil || accountID == 0 || strings.TrimSpace(sessionID) == "" {
+		return rag.ErrInvalidRequest
+	}
+	if tx == nil {
+		tx = s.db
+	}
+	now := time.Now().UTC()
+	result := tx.WithContext(ctx).Exec(`UPDATE xy_customer_reply_tasks
+		SET status = CASE WHEN status = ? THEN ? ELSE status END,
+			cancel_requested = CASE WHEN status = ? THEN TRUE ELSE cancel_requested END,
+			completed_at = CASE WHEN status = ? THEN ? ELSE completed_at END,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE account_id = ? AND session_id = ? AND status IN (?, ?)`,
+		model.CustomerReplyTaskPending, model.CustomerReplyTaskCancelled,
+		model.CustomerReplyTaskRunning, model.CustomerReplyTaskPending, now,
+		accountID, sessionID, model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning,
+	)
+	if result.Error != nil {
+		return fmt.Errorf("取消会话客服建议任务: %w", result.Error)
+	}
+	return nil
+}
+
+// GetOwnedCustomerReplyTask 仅按 owner 和触发消息 ID 返回客服建议任务。
+func (s *RAGTaskStore) GetOwnedCustomerReplyTask(ctx context.Context, ownerID, messageID uint) (model.CustomerReplyTask, error) {
+	if s == nil || s.db == nil || ownerID == 0 || messageID == 0 {
+		return model.CustomerReplyTask{}, rag.ErrInvalidRequest
+	}
+	var task model.CustomerReplyTask
+	if err := s.db.WithContext(ctx).Where("owner_id = ? AND message_id = ?", ownerID, messageID).First(&task).Error; err != nil {
+		return model.CustomerReplyTask{}, err
+	}
+	return task, nil
 }
 
 // ClaimOutbox 使用 SKIP LOCKED 批量领取到期事件，允许多个 Worker 无阻塞竞争。

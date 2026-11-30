@@ -5,7 +5,7 @@
 ## 服务组成
 
 - `server` 提供登录保护的知识库管理和检索 API，不执行文档构建。
-- `worker` 执行 Outbox 投递、文档构建、租约恢复及旧产物清理。
+- `worker` 执行 Outbox 投递、文档构建、客服建议生成、租约恢复及旧产物清理。客服建议仅写入待审核任务，不调用闲鱼发送接口。
 - `postgres` 保存业务数据、知识元数据、任务、审计和默认向量索引。
 - `rustfs` 保存上传的不可变文档版本；`tika` 解析 PDF 与 Office 文件。
 - 可选 `milvus` Profile 提供 Dense VectorStore；启用前必须将 `VECTOR_STORE_PROVIDER=milvus`，并确认 PostgreSQL/RustFS 仍有独立备份。
@@ -31,7 +31,7 @@ docker compose --profile milvus ps
 curl --fail http://127.0.0.1:18889/ready
 ```
 
-空数据库由 PostgreSQL 镜像初始化脚本建立基线；服务启动时通过 Goose 执行增量迁移。已有数据库只允许由服务执行 Goose 升级，不要重放 `init.sql`，也不要用 GORM AutoMigrate 改写运行库。
+空数据库由 PostgreSQL 镜像初始化脚本建立基线；服务启动时通过 Goose 执行增量迁移，客服建议任务表由 `202611300017_customer_reply_tasks.sql` 创建。已有数据库只允许由服务执行 Goose 升级，不要重放 `init.sql`，也不要用 GORM AutoMigrate 改写运行库。
 
 ## 备份与恢复
 
@@ -58,6 +58,7 @@ pgvector 索引和 RustFS 对象需要一起纳入备份策略。Milvus 被选�
 
 - Worker `/ready` 同时检查 PostgreSQL、RabbitMQ 和活动 VectorStore；未就绪时先看对应容器健康状态和 Worker 日志。
 - RabbitMQ 暂时不可用时 Outbox 事件保留待重试；不要手工删除 Outbox 或构建任务记录。最终失败任务应从知识管理 API 显式重试，确认死信消息对应任务后再按 RabbitMQ 运维流程处置。
+- 客服建议任务使用独立 RabbitMQ 主队列、重试队列和死信队列；检查 `xy_customer_reply_tasks` 的稳定 `error_code` 与消息 ID 后再处置。Worker 崩溃后未过期任务由租约恢复，超过任务尝试上限的过期任务会终结为 `failed`。建议必须由人工在工作台复核和发送，不能通过重放队列消息触发自动外发。
 - 构建失败不会发布 staging 索引；检查任务阶段与错误分类后重试。不要手工把索引状态改为 `published`。
 - Worker 每小时扫描一次清理候选；退休索引和已软删除来源对象需超过 30 天保留期，且不能仍被已发布索引、索引快照或活动任务引用。清理失败保留元数据以便后续重试。
 - VectorStore 故障时先保持 API/Worker 未就绪并恢复 Provider；不要将未验证的空索引切为活动索引。索引复制、双读及切换应通过对应迁移流程完成。

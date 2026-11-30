@@ -147,9 +147,35 @@ export function Component() {
   const suggestReply = async (record: XianyuMessage) => {
     setSuggestingMessageId(record.ID);
     try {
-      const suggestion = await messagesApi.suggestReply(record.ID);
+      let suggestion = await messagesApi.suggestReply(record.ID);
+      if (suggestion.answerStatus === "processing") {
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline && suggestion.answerStatus === "processing") {
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
+          const task = await messagesApi.customerReplyTask(record.ID);
+          if (task.status === "ready" || task.status === "needs_human") {
+            suggestion = task.result ?? {
+              answerStatus: "insufficient_evidence",
+              evidence: [],
+              degradations: [],
+            };
+          } else if (task.status === "cancelled") {
+            suggestion = { answerStatus: "cancelled", evidence: [], degradations: [] };
+          } else if (task.status === "failed") {
+            suggestion = { answerStatus: "unavailable", evidence: [], degradations: [] };
+          }
+        }
+      }
+      if (suggestion.answerStatus === "processing") {
+        message.info("客服建议仍在生成，可稍后重新查看");
+        return;
+      }
       if (suggestion.answerStatus === "requires_live_data") {
         message.warning("该问题需要读取实时商品或订单信息，请核对业务数据后人工回复");
+        return;
+      }
+      if (suggestion.answerStatus === "cancelled") {
+        message.info("该会话已有更新消息或已被人工接管，旧建议已取消");
         return;
       }
       if (

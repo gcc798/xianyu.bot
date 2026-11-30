@@ -4,11 +4,11 @@
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 当前开发阶段 | Phase 08：智能客服 Agent 与闲鱼业务集成（人工建议入口已实现，任务 Worker 闭环未完成） |
+| 当前开发阶段 | Phase 08：智能客服 Agent 与闲鱼业务集成（人工建议任务 Outbox/Worker 已实现，专用 Agent workflow 与发送闭环未完成） |
 | 已完成阶段 | Phase 01、Phase 02、Phase 03、Phase 04、Phase 05 |
 | 总体开发进度 | 5 / 11（45%）；Phase 06–11 尚未满足各自完整验收，不计为完成 |
-| 当前阻塞问题 | Phase 08 的客服任务 Outbox/Worker、会话级串行和自动发送安全闭环未实现；Phase 09 的评估运行器已实现但无已核验业务 Qrels/真实索引报告；Phase 10 指标告警、容量与恢复演练缺失；Phase 11 真实业务端到端及升级回退未验收 |
-| 下一步开发任务 | 完成客服后台任务与安全策略，再以人工核验 Qrels 运行真实索引评估；补齐跨进程观测、安全/恢复演练和默认/Milvus 全栈部署验收。账号授权和业务真值只按实际可得条件核验 |
+| 当前阻塞问题 | Phase 08 的专用客服 Agent Profile/工具白名单/Agentic workflow、端到端审批/发送事件关联未实现；真实账号和自动发送阈值需要授权及人工业务判断。Phase 09 无已核验业务 Qrels/公开集许可基线；Phase 10 指标告警、容量与恢复演练缺失；Phase 11 Milvus 知识全链路及正式升级回退未验收 |
+| 下一步开发任务 | 继续完成不依赖人工业务真值的 Phase 08–11 自动化能力；准备真实索引评估可运行材料、跨进程观测、安全/故障演练和部署验收。真实账号授权、Qrels 真值、正式恢复窗口只按实际可得条件核验 |
 | 最后更新时间 | 2026-11-30 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
@@ -580,9 +580,10 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 - [x] 提供认证 owner 范围内的入站文本 RAG 回复建议，显示来源证据并仅预填人工草稿，不自动发送。
 - [x] 对常见库存、价格、订单和物流实时问题保守拒绝静态知识回答；人工建议和关键词自动回复入口共用拦截规则，该规则不是通用意图模型，未覆盖表达仍需人工检查。
 - [ ] 定义客服 Agent Profile、Prompt、上下文、工具白名单、预算和降级策略，与运营 Agent 隔离。
-- [ ] 在现有消息入库事务中创建幂等客服任务和 Outbox，实现 Worker 端账号 + 会话级串行、取消和恢复。
+- [x] 在现有消息入库事务中创建幂等客服任务和 Outbox，实现 Worker 端账号 + 会话级串行、取消、租约恢复及重试终止。
 - [ ] 实现意图识别、基础 RAG Workflow、Agentic RAG 和静态知识/实时 Tool 路由。
-- [ ] 实现回复 ready 事件，复用 Server 端人工接管、回复任务和 WebSocket 发送，增加发送前复核、低可信转人工和重复回复防护。
+- [x] 将建议结果持久化为 owner 隔离的 ready/needs-human 任务，由工作台轮询展示并仅预填人工草稿；不自动发送。
+- [ ] 复用 Server 端回复任务和 WebSocket 发送闭环，增加审批/发送前复核与重复回复防护；未获得真实账号授权及业务阈值前保持自动外发关闭。
 - [ ] 扩展 Agent 轨迹，记录检索证据、模型、Tool、审批、Token、耗时和终止原因。
 
 **验收标准**：
@@ -595,7 +596,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 08 完成；新增人工审核建议入口及常见实时意图静态 RAG 拦截，但客服 Agent Worker、任务 Outbox/ready、安全发送闭环均未完成。真实闲鱼账号不得用模拟验收替代。
+- [ ] Phase 08 部分实现；入站消息事务 Outbox、独立客服队列、租约/重试/取消恢复、owner 隔离建议查询、低证据降级及人工草稿已实现并通过自动测试。客服专用 Profile/工具白名单/Agentic workflow、完整审批与发送轨迹、自动发送安全闭环仍未实现；真实账号和业务阈值不得用模拟验收替代。
 
 ### Phase 09：RAG Evaluation 与 Benchmark
 
@@ -686,10 +687,10 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 05 基础 RAG | 已完成 | 2026-11-30 | Dense/关键词召回、范围校验、Context Builder、带证据回答、只读 Agent Tool 与脱敏 Retrieval Run 审计已实现；隔离 PostgreSQL/pgvector/API 测试确认 API/Tool 的同 owner/account 索引版本和证据一致，并覆盖提示注入、无结果、越权、Embedding 503、Reranker 超时及脱敏审计 | 人工业务 Qrels 核验属于 Phase 09，不用于提前选型 |
 | Phase 06 Advanced RAG | 部分实现 | - | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；隔离 PostgreSQL/pgvector Pipeline 集成测试新增 Reranker 请求超时后证据/回答继续成功及 `reranker_unavailable` 降级断言 | 缺业务 Qrels 消融结果；Profile 未存为可版本化数据库实验配置，不能证明策略收益或确定默认值 |
 | Phase 07 管理前端与检索实验室 | 部分实现 | - | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑 API 调用及检索运行 ID 展示已实现；`npm run check` 通过；独立浏览器登录页无控制台错误 | 无授权凭据，后台上传、绑定、解绑、构建、重试和检索真实后端流程未验收；显式回滚、逐阶段分数和 Token 用量缺失 |
-| Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息可生成带授权证据的人工建议，界面展示证据并预填草稿；常见库存、价格、订单与物流问题在建议和关键词自动回复入口均被保守拦截，不会进入静态 RAG/自动规则发送；Service/API 测试通过，RAG 建议发送仍需人工点击 | 关键词意图拦截并非通用分类器，未覆盖表达必须由人工复核；无客服专用 Profile/Worker/任务 Outbox/ready 事件、会话串行和自动发送前复核。真实账号发送未获授权 |
+| Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；结果仅保存为待审核建议，API owner 隔离，工作台轮询后预填草稿；实时库存/价格/订单/物流问题不走静态 RAG；本次新增耗尽重试后的过期租约终态回归测试 | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness、Token/成本指标、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent、RabbitMQ 任务 Header 传播、Worker 构建消费 Span 和不含正文的客服建议消息/账号关联 Span 已实现，隐私回归测试及受影响 Go 测试/vet 通过 | 尚无完整 Agent/Event/审批/最终发送关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练和备份恢复演练 |
-| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化、009→015 升级和隔离栈备份恢复记录已验证；本轮全仓 Go 测试/vet、前端格式/lint/build、默认/Milvus Compose 配置校验、Server/Worker 镜像构建通过；当前运行栈未重启，Worker `/ready`、Server `/health` 返回成功；隔离 Milvus Profile 下 Server/Worker 健康且知识库未登录 API 返回预期 401；新增 [RAG 部署与运维](rag-operations.md) | 当前活动栈未切换 Provider；Milvus 知识构建到检索全链路、客服真实端到端、生产升级失败回滚及正式备份恢复演练未完成 |
+| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化升级至 `017`（含客服任务表）通过新建隔离 pgvector PostgreSQL 实测；此前全仓 Go 测试/vet、前端格式/lint/build、默认/Milvus Compose 配置校验、Server/Worker 镜像构建通过；本轮 Server/Worker 镜像构建通过且未重启现有容器；此前当前栈健康检查与隔离 Milvus Server/Worker 健康/鉴权验证通过；新增 [RAG 部署与运维](rag-operations.md) | `009→017` 既有库升级、活动栈未切换 Provider、Milvus 知识构建到检索全链路、客服真实端到端、生产升级失败回滚及正式备份恢复演练未完成 |
 
 ### 延后验证项
 
@@ -700,7 +701,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 ### 下一步任务
 
-1. Phase 08 实现客服任务 Outbox/Worker、账号与会话串行、取消恢复及发送前人工接管复核；未获得真实账号授权前保持禁止自动外发。
+1. Phase 08 补客服专用 Profile/工具白名单/Agentic workflow 和审批/发送轨迹；未获得真实账号授权及人工阈值确认前保持禁止自动外发。
 2. Phase 09 准备 owner 名下数据库文档 ID 对齐的 Qrels，并由业务人员核验后运行评估；Judge 与公开数据基线单独标注来源和许可。
 3. Phase 10 补齐跨进程 Span 关联、指标/告警，并在隔离环境执行故障、压测和恢复演练；不以测试估值代替生产 SLO。
 4. Phase 11 验证 Milvus 活动 Provider、知识构建检索 E2E 和迁移恢复；保留真实账号及人工判断的待验状态。
@@ -713,6 +714,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-27 | Phase 01 | 复用 Eino Parser、Transformer、Embedder，只新增 VectorStore 与高级检索契约 | 现有 Eino 接口已满足单一组件边界，避免重复抽象 | pgvector、Milvus 使用统一项目契约，解析和 Embedding 仍兼容 Eino |
 | 2026-11-27 | Phase 01 | PostgreSQL 19 默认向量镜像候选锁定为 pgvector 官方 PG19 镜像 | 临时容器已通过基础兼容性实测 | 正式 Compose 和迁移仍在 Phase 03/11 验证后落地 |
 | 2026-11-30 | Phase 08–11 | 增加人工审核客服 RAG 建议、已发布索引评估 CLI 语料 ID 预检和 RabbitMQ Trace Context 传播；按阶段提交 | 先交付可安全复用的自动化能力；缺少客服 Worker/发送授权、人工核验 Qrels、真实负载和正式恢复窗口时不能宣称阶段验收通过 | `ca7d99d`、`6917c77`、`4575214` 分别记录阶段实现；其余人工/外部验收继续保持未完成 |
+| 2026-11-30 | Phase 08 | 增加入站消息事务 Outbox、独立建议 Worker、owner 隔离状态 API、工作台结果轮询及过期租约重试上限恢复 | 消息写入和任务必须原子；建议 Worker 只能持久化人工审核结果，不能借用自动回复路径发送；崩溃于最后一次尝试时必须有确定终态 | 自动任务闭环已落地；客服专用 Agent workflow、完整发送审批轨迹和真实账号验收继续未完成 |
 | 2026-11-27 | Phase 01 | Milvus 基础验证采用 3.0.5 Standalone 与官方 Go SDK v3 | 隔离 Compose 实测健康、持久化和权限过滤均通过 | 正式 Compose Profile、备份恢复和容量参数仍在 Phase 03/11 验证后落地 |
 | 2026-11-27 | Phase 01 | Apache Tika 3.3.0 作为 PDF/Office Sidecar 候选继续评估 | 合成中文 DOCX/PDF 基础提取通过，但尚无代表性复杂文档支持最终质量结论 | 不提前加入正式 Compose 或生产依赖，待真实样本与 Go 原生方案对比后决定 |
 | 2026-11-27 | Phase 01 | 平台知识使用零 owner，账号/商品知识强制使用真实 owner；Provider 错误统一支持 `errors.Is` 分类 | 避免共享知识伪装成用户数据，并让任务层无需匹配错误文本即可决定重建或重试 | VectorStore 实现和契约测试必须覆盖平台共享、租户隔离、索引冲突与暂时不可用 |

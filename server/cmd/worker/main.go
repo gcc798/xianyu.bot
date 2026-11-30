@@ -12,6 +12,9 @@ import (
 
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/infra"
+	"github.com/gcc798/xianyu.bot/internal/model"
+	"github.com/gcc798/xianyu.bot/internal/rag"
+	"github.com/gcc798/xianyu.bot/internal/service"
 	"github.com/google/uuid"
 	_ "go.uber.org/automaxprocs"
 	"go.uber.org/zap"
@@ -91,6 +94,10 @@ func run() (runErr error) {
 	if err != nil {
 		return fmt.Errorf("初始化 RAG 构建 Pipeline: %w", err)
 	}
+	knowledge := service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{
+		Provider: settings.Vector.Provider, EmbeddingModel: settings.Embedding.Model, Dimensions: settings.Embedding.Dimensions,
+		VectorStore: vectorStore, Embedding: settings.Embedding,
+	})
 
 	readiness := func(checkCtx context.Context) error {
 		if err := sqlDB.PingContext(checkCtx); err != nil {
@@ -129,6 +136,17 @@ func run() (runErr error) {
 	background.Go(func() {
 		if err := infra.ConsumeBuildTasks(workerCtx, taskStore, broker, settings.Worker, workerID, pipeline.ExecuteBuildTask); err != nil {
 			cancelWorker(fmt.Errorf("运行 RAG 构建 Consumer: %w", err))
+		}
+	})
+	background.Go(func() {
+		executor := func(taskContext context.Context, task model.CustomerReplyTask, message model.Message) (infra.RAGRetrievalResult, error) {
+			if rag.RequiresLiveXianyuData(message.Content) {
+				return infra.RAGRetrievalResult{AnswerStatus: "requires_live_data", Evidence: []rag.Evidence{}}, nil
+			}
+			return knowledge.Search(taskContext, task.OwnerID, task.AccountID, task.ProductID, message.Content, 8, 1200)
+		}
+		if err := infra.ConsumeCustomerReplyTasks(workerCtx, taskStore, broker, settings.Worker, workerID, executor); err != nil {
+			cancelWorker(fmt.Errorf("运行客服建议 Consumer: %w", err))
 		}
 	})
 	zap.L().Info("RAG Worker 启动")

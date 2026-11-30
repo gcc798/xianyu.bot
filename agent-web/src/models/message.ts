@@ -30,6 +30,15 @@ export type CustomerReplySuggestion = {
   degradations: string[];
 };
 
+export type CustomerReplyTask = {
+  id: number;
+  messageId: number;
+  sessionId: string;
+  status: "pending" | "running" | "ready" | "needs_human" | "failed" | "cancelled";
+  result?: CustomerReplySuggestion;
+  errorCode?: string;
+};
+
 export type MessageSearch = {
   page: number;
   pageSize: number;

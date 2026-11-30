@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -65,21 +66,25 @@ type PendingReply struct {
 
 // Message 管理闲鱼消息入库、人工回复和自动回复调度。
 type Message struct {
-	root      context.Context         // root 控制后台回复任务生命周期。
-	db        *gorm.DB                // db 持久化消息、接管和回复任务。
-	events    *BusinessEvent          // events 记录消息业务结果。
-	sender    textSender              // sender 向闲鱼会话发送文本。
-	rules     replyResolver           // rules 匹配商品回复规则。
-	orders    orderRecorder           // orders 从消息提取并保存订单。
-	delivery  deliveryPlanner         // delivery 为消息订单规划发货。
-	assistant customerRAGSearch       // assistant 按认证 owner 和账号/商品授权生成客服建议。
-	mu        sync.Mutex              // mu 保护 pending。
-	pending   map[string]PendingReply // pending 按账号和会话保存等待中的回复。
+	root          context.Context         // root 控制后台回复任务生命周期。
+	db            *gorm.DB                // db 持久化消息、接管和回复任务。
+	customerTasks *infra.RAGTaskStore     // customerTasks 与入站消息事务原子创建客服任务和 Outbox。
+	events        *BusinessEvent          // events 记录消息业务结果。
+	sender        textSender              // sender 向闲鱼会话发送文本。
+	rules         replyResolver           // rules 匹配商品回复规则。
+	orders        orderRecorder           // orders 从消息提取并保存订单。
+	delivery      deliveryPlanner         // delivery 为消息订单规划发货。
+	assistant     customerRAGSearch       // assistant 按认证 owner 和账号/商品授权生成客服建议。
+	mu            sync.Mutex              // mu 保护 pending。
+	pending       map[string]PendingReply // pending 按账号和会话保存等待中的回复。
 }
 
 // NewMessage 创建消息服务并初始化后台回复队列。
 func NewMessage(ctx context.Context, db *gorm.DB, events *BusinessEvent, rules *ReplyRule, orders *Order, delivery *Delivery) *Message {
-	return &Message{root: contextOrBackground(ctx), db: db, events: events, rules: rules, orders: orders, delivery: delivery, pending: make(map[string]PendingReply)}
+	return &Message{
+		root: contextOrBackground(ctx), db: db, customerTasks: infra.NewRAGTaskStore(db),
+		events: events, rules: rules, orders: orders, delivery: delivery, pending: make(map[string]PendingReply),
+	}
 }
 
 // StartAccount 恢复账号未执行回复，并把重启时发送中的任务标记为未知。
@@ -158,11 +163,25 @@ func (s *Message) handleParsed(ctx context.Context, accountID uint, messages []p
 			ExternalProductID: item.ProductID, ExternalOrderID: item.OrderID, MessageTime: item.MessageTime,
 			Direction: direction, Source: "remote",
 		}
-		result := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
-		if result.Error != nil {
-			return result.Error
+		shouldSuggest := !history || (latestHistory[item.SessionID] == item.PNMID && item.MessageTime >= time.Now().Add(-5*time.Minute).UnixMilli())
+		created := false
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
+			if result.Error != nil {
+				return result.Error
+			}
+			created = result.RowsAffected == 1
+			if created && shouldSuggest && s.customerTasks != nil && direction == "inbound" && item.ContentType == 1 &&
+				strings.TrimSpace(item.Content) != "" && item.SessionID != "" && item.SenderUserID != "" {
+				_, _, err := s.customerTasks.CreateCustomerReplyTaskInTransaction(ctx, tx, record)
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		if result.RowsAffected == 1 {
+		if created {
 			s.events.Record(ctx, model.BusinessEvent{OwnerID: account.OwnerID, AccountID: account.ID, Type: "message", Status: "success", Summary: "收到并保存闲鱼消息"})
 			if direction == "outbound" {
 				s.mergeLocalOutbound(ctx, record)
@@ -179,7 +198,7 @@ func (s *Message) handleParsed(ctx context.Context, accountID uint, messages []p
 					}
 				}
 			}
-			if history && (latestHistory[item.SessionID] != item.PNMID || item.MessageTime < time.Now().Add(-5*time.Minute).UnixMilli()) {
+			if !shouldSuggest {
 				continue
 			}
 			if err := s.scheduleAutoReply(ctx, account, record); err != nil {
@@ -294,10 +313,18 @@ func (s *Message) UpdateTakeover(ctx context.Context, ownerID uint, input xyRequ
 		OwnerID: ownerID, AccountID: item.AccountID, SessionID: item.SessionID, Active: input.Active,
 	}
 	return s.withConversationLock(ctx, item.AccountID, item.SessionID, func() error {
-		return s.db.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "account_id"}, {Name: "session_id"}},
-			DoUpdates: clause.Assignments(map[string]any{"active": input.Active, "updated_at": time.Now()}),
-		}).Create(&takeover).Error
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "account_id"}, {Name: "session_id"}},
+				DoUpdates: clause.Assignments(map[string]any{"active": input.Active, "updated_at": time.Now()}),
+			}).Create(&takeover).Error; err != nil {
+				return err
+			}
+			if input.Active && s.customerTasks != nil {
+				return s.customerTasks.CancelCustomerReplyTasksForConversation(ctx, tx, item.AccountID, item.SessionID)
+			}
+			return nil
+		})
 	})
 }
 
@@ -315,6 +342,28 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 	if s.assistant == nil {
 		return infra.RAGRetrievalResult{}, errors.New("客服 RAG 检索配置未就绪")
 	}
+	var task model.CustomerReplyTask
+	var taskErr error
+	if s.customerTasks != nil {
+		task, taskErr = s.customerTasks.GetOwnedCustomerReplyTask(ctx, ownerID, messageID)
+	}
+	if taskErr == nil && s.customerTasks != nil {
+		switch task.Status {
+		case model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning:
+			return infra.RAGRetrievalResult{AnswerStatus: "processing", Evidence: []rag.Evidence{}}, nil
+		case model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman:
+			if err := json.Unmarshal(task.Result, &result); err != nil {
+				return infra.RAGRetrievalResult{}, fmt.Errorf("解析客服建议任务结果: %w", err)
+			}
+			return result, nil
+		case model.CustomerReplyTaskCancelled:
+			return infra.RAGRetrievalResult{AnswerStatus: "cancelled", Evidence: []rag.Evidence{}}, nil
+		case model.CustomerReplyTaskFailed:
+			return infra.RAGRetrievalResult{AnswerStatus: "unavailable", Evidence: []rag.Evidence{}}, nil
+		}
+	} else if taskErr != nil && !errors.Is(taskErr, gorm.ErrRecordNotFound) {
+		return infra.RAGRetrievalResult{}, taskErr
+	}
 	item, err := s.ownedMessage(ctx, ownerID, messageID)
 	if err != nil {
 		return infra.RAGRetrievalResult{}, err
@@ -323,7 +372,7 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 	if item.Direction != "inbound" || item.ContentType != 1 || strings.TrimSpace(item.Content) == "" {
 		return infra.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
 	}
-	if requiresLiveXianyuData(item.Content) {
+	if rag.RequiresLiveXianyuData(item.Content) {
 		return infra.RAGRetrievalResult{AnswerStatus: customerSuggestionLiveData, Evidence: []rag.Evidence{}}, nil
 	}
 	var productID uint
@@ -338,16 +387,9 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 	return s.assistant(ctx, ownerID, item.AccountID, productID, item.Content, customerSuggestionTopK, customerSuggestionTokenBudget)
 }
 
-func requiresLiveXianyuData(query string) bool {
-	for _, phrase := range []string{
-		"还有货", "有货吗", "有库存", "库存", "卖掉了吗", "卖出去了吗", "现在能买", "当前价格", "现在多少钱",
-		"发货了吗", "发出了吗", "订单到哪", "订单状态", "物流", "快递到哪", "包裹在哪", "签收了吗", "退款进度", "付款了吗",
-	} {
-		if strings.Contains(query, phrase) {
-			return true
-		}
-	}
-	return false
+// CustomerReplyTask 返回 owner 名下触发消息的客服任务状态及待审建议。
+func (s *Message) CustomerReplyTask(ctx context.Context, ownerID, messageID uint) (model.CustomerReplyTask, error) {
+	return s.customerTasks.GetOwnedCustomerReplyTask(ctx, ownerID, messageID)
 }
 
 // Reply 接管目标会话、发送人工回复并保存本地出站记录。
@@ -400,7 +442,7 @@ func (s *Message) scheduleAutoReply(ctx context.Context, account model.Account, 
 		sameGoofishUser(item.SenderUserID, account.ExternalUserID) {
 		return nil
 	}
-	if requiresLiveXianyuData(item.Content) {
+	if rag.RequiresLiveXianyuData(item.Content) {
 		return nil
 	}
 	var setting struct {

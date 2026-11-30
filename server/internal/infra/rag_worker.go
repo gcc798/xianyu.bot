@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/config"
+	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -22,6 +24,9 @@ import (
 // BuildTaskExecutor 执行已经获得租约的文档构建 Pipeline。
 // Phase 04 注册真实实现前，生产 Worker 不启动构建 Consumer，避免空实现产生虚假成功。
 type BuildTaskExecutor func(context.Context, rag.BuildTask) error
+
+// CustomerReplyTaskExecutor 为已授权入站消息生成待人工审核的回复建议。
+type CustomerReplyTaskExecutor func(context.Context, model.CustomerReplyTask, model.Message) (RAGRetrievalResult, error)
 
 // ValidateWorkerSettings 校验 Outbox、心跳和恢复循环不会形成忙轮询或失效租约。
 func ValidateWorkerSettings(settings config.Worker) error {
@@ -180,6 +185,254 @@ func ConsumeBuildTasks(
 		})
 	}
 	return group.Wait()
+}
+
+// ConsumeCustomerReplyTasks 以手动 Ack 消费人工审核客服建议任务；执行器不得发送闲鱼消息。
+func ConsumeCustomerReplyTasks(
+	ctx context.Context,
+	store *RAGTaskStore,
+	broker *RabbitMQ,
+	settings config.Worker,
+	workerID string,
+	executor CustomerReplyTaskExecutor,
+) (runErr error) {
+	if err := ValidateWorkerSettings(settings); err != nil {
+		return err
+	}
+	if store == nil || broker == nil || executor == nil {
+		return errors.New("客服建议 Consumer 缺少任务存储、RabbitMQ 或建议执行器")
+	}
+	consumer, err := broker.OpenCustomerReplyConsumer(ctx, "rag-customer-reply-"+workerID)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, consumer.Close()) }()
+	group, groupCtx := errgroup.WithContext(ctx)
+	for range settings.BuildConcurrency {
+		group.Go(func() error {
+			for {
+				select {
+				case <-groupCtx.Done():
+					return nil
+				case delivery, open := <-consumer.Deliveries:
+					if !open {
+						return errors.New("RabbitMQ 客服建议投递通道已关闭")
+					}
+					if err := HandleCustomerReplyDelivery(groupCtx, store, broker, settings, workerID, executor, delivery); err != nil {
+						return err
+					}
+				}
+			}
+		})
+	}
+	return group.Wait()
+}
+
+// HandleCustomerReplyDelivery 领取、执行、持久化并 Ack 一条建议任务，全程禁止发送回复。
+func HandleCustomerReplyDelivery(
+	ctx context.Context,
+	store *RAGTaskStore,
+	broker *RabbitMQ,
+	settings config.Worker,
+	workerID string,
+	executor CustomerReplyTaskExecutor,
+	delivery RabbitDelivery,
+) (runErr error) {
+	ctx = extractTraceContext(ctx, delivery.Headers)
+	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "customer.reply_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
+	defer span.End()
+	defer func() {
+		if runErr != nil {
+			span.SetStatus(codes.Error, "customer reply task failed")
+		}
+	}()
+	if delivery.Type != rag.CustomerReplyTaskEventV1 || strings.TrimSpace(delivery.MessageId) == "" {
+		return delivery.Reject(false)
+	}
+	message, err := rag.DecodeCustomerReplyTaskMessage(delivery.Body)
+	if err != nil {
+		return delivery.Reject(false)
+	}
+	span.SetAttributes(attribute.Int64("customer.task.id", message.TaskID), attribute.Int64("customer.message.id", message.MessageID))
+	claim, err := store.ClaimCustomerReplyTask(ctx, message.TaskID, message.MessageID, workerID, time.Duration(settings.LeaseSeconds)*time.Second)
+	if err != nil {
+		if errors.Is(err, rag.ErrInvalidRequest) {
+			return delivery.Reject(false)
+		}
+		return delivery.Nack(false, true)
+	}
+	switch claim.State {
+	case rag.CustomerReplyTaskDuplicate:
+		return delivery.Ack(false)
+	case rag.CustomerReplyTaskBusy:
+		return republishCustomerReplyDelivery(ctx, broker, delivery)
+	case rag.CustomerReplyTaskClaimed:
+	default:
+		return delivery.Reject(false)
+	}
+	trigger, err := store.LoadCustomerReplyMessage(ctx, claim.Task)
+	if err != nil {
+		_, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "trigger_message_unavailable", false)
+		if failErr != nil {
+			return delivery.Nack(false, true)
+		}
+		return delivery.Ack(false)
+	}
+	lease := time.Duration(settings.LeaseSeconds) * time.Second
+	if err := customerReplyIsCurrent(ctx, store, claim.Task, lease); err != nil {
+		if errors.Is(err, context.Canceled) {
+			releaseContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if releaseErr := store.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
+				return errors.Join(err, releaseErr)
+			}
+			return delivery.Nack(false, true)
+		}
+		if errors.Is(err, rag.ErrTaskCancellationRequested) || errors.Is(err, rag.ErrTaskLeaseLost) {
+			return delivery.Ack(false)
+		}
+		return delivery.Nack(false, true)
+	}
+	result, executeErr := executeCustomerReplyTaskWithHeartbeat(ctx, store, settings, workerID, claim.Task, func(taskContext context.Context) (RAGRetrievalResult, error) {
+		return executor(taskContext, claim.Task, trigger)
+	})
+	if executeErr != nil {
+		if errors.Is(executeErr, context.Canceled) && !errors.Is(executeErr, rag.ErrTaskCancellationRequested) {
+			releaseContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if releaseErr := store.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
+				return errors.Join(executeErr, releaseErr)
+			}
+			return delivery.Nack(false, true)
+		}
+		if errors.Is(executeErr, rag.ErrTaskCancellationRequested) || errors.Is(executeErr, rag.ErrTaskLeaseLost) {
+			return delivery.Ack(false)
+		}
+		retryable := errors.Is(executeErr, rag.ErrProviderUnavailable) || errors.Is(executeErr, context.DeadlineExceeded)
+		willRetry, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, customerReplyErrorCode(executeErr), retryable)
+		if failErr != nil {
+			return delivery.Nack(false, true)
+		}
+		if !willRetry {
+			return delivery.Reject(false)
+		}
+		return republishCustomerReplyDelivery(ctx, broker, delivery)
+	}
+	status := model.CustomerReplyTaskReady
+	if result.AnswerStatus != "generated" || strings.TrimSpace(result.Answer) == "" {
+		status = model.CustomerReplyTaskNeedsHuman
+		result.Answer = ""
+	}
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		_, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "result_encode_failed", false)
+		if failErr != nil {
+			return delivery.Nack(false, true)
+		}
+		return delivery.Reject(false)
+	}
+	if err := customerReplyIsCurrent(ctx, store, claim.Task, lease); err != nil {
+		if errors.Is(err, rag.ErrTaskCancellationRequested) || errors.Is(err, rag.ErrTaskLeaseLost) {
+			return delivery.Ack(false)
+		}
+		return delivery.Nack(false, true)
+	}
+	if err := store.CompleteCustomerReplyTask(ctx, claim.Task.ID, workerID, status, resultJSON); err != nil {
+		if errors.Is(err, rag.ErrTaskCancellationRequested) {
+			return delivery.Ack(false)
+		}
+		return delivery.Nack(false, true)
+	}
+	return delivery.Ack(false)
+}
+
+func executeCustomerReplyTaskWithHeartbeat(
+	ctx context.Context,
+	store *RAGTaskStore,
+	settings config.Worker,
+	workerID string,
+	task model.CustomerReplyTask,
+	execute func(context.Context) (RAGRetrievalResult, error),
+) (RAGRetrievalResult, error) {
+	taskContext, cancelTask := context.WithCancelCause(ctx)
+	defer cancelTask(nil)
+	heartbeatInterval := time.Duration(settings.HeartbeatSeconds) * time.Second
+	lease := time.Duration(settings.LeaseSeconds) * time.Second
+	var result RAGRetrievalResult
+	var executionErr error
+	var heartbeat sync.WaitGroup
+	heartbeat.Go(func() {
+		for {
+			select {
+			case <-taskContext.Done():
+				return
+			case <-time.After(heartbeatInterval):
+				if err := store.HeartbeatCustomerReplyTask(taskContext, task.ID, workerID, lease); err != nil {
+					cancelTask(err)
+					return
+				}
+			}
+		}
+	})
+	result, executionErr = execute(taskContext)
+	if executionErr == nil {
+		executionErr = context.Cause(taskContext)
+	}
+	cancelTask(executionErr)
+	heartbeat.Wait()
+	return result, executionErr
+}
+
+func customerReplyIsCurrent(ctx context.Context, store *RAGTaskStore, task model.CustomerReplyTask, lease time.Duration) error {
+	if err := store.HeartbeatCustomerReplyTask(ctx, task.ID, task.LeaseOwner, lease); err != nil {
+		return err
+	}
+	var newerCount int64
+	if err := store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).
+		Where("account_id = ? AND session_id = ? AND (message_time > ? OR (message_time = ? AND message_id > ?)) AND status IN ?",
+			task.AccountID, task.SessionID, task.MessageTime, task.MessageTime, task.MessageID,
+			[]string{model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning, model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman}).
+		Count(&newerCount).Error; err != nil {
+		return fmt.Errorf("检查会话最新客服任务: %w", err)
+	}
+	if newerCount > 0 {
+		_ = store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
+			Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC()}).Error
+		return rag.ErrTaskCancellationRequested
+	}
+	var takeoverCount int64
+	if err := store.db.WithContext(ctx).Model(&model.ConversationTakeover{}).
+		Where("owner_id = ? AND account_id = ? AND session_id = ? AND active = TRUE", task.OwnerID, task.AccountID, task.SessionID).
+		Count(&takeoverCount).Error; err != nil {
+		return fmt.Errorf("检查客服会话人工接管: %w", err)
+	}
+	if takeoverCount > 0 {
+		if err := store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
+			Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC()}).Error; err != nil {
+			return fmt.Errorf("取消人工接管会话建议: %w", err)
+		}
+		return rag.ErrTaskCancellationRequested
+	}
+	return nil
+}
+
+func customerReplyErrorCode(err error) string {
+	if errors.Is(err, rag.ErrProviderUnavailable) {
+		return "provider_unavailable"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "provider_timeout"
+	}
+	return "suggestion_failed"
+}
+
+func republishCustomerReplyDelivery(ctx context.Context, broker *RabbitMQ, delivery RabbitDelivery) error {
+	if err := broker.PublishTask(ctx, RabbitTaskMessage{
+		ID: delivery.MessageId, Type: delivery.Type, RoutingKey: RAGCustomerReplyRetryRoutingKey, Body: delivery.Body,
+	}); err != nil {
+		return delivery.Nack(false, true)
+	}
+	return delivery.Ack(false)
 }
 
 // HandleBuildDelivery 完成单条消息的幂等领取、心跳、状态落库和 Ack/重试/死信。

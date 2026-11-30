@@ -13,6 +13,7 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
+	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -76,12 +77,12 @@ func TestRequiresLiveXianyuData(t *testing.T) {
 	for _, query := range []string{
 		"这个商品还有货吗？", "现在多少钱", "订单到哪了", "快递物流有更新吗", "退款进度怎么样",
 	} {
-		require.True(t, requiresLiveXianyuData(query), query)
+		require.True(t, rag.RequiresLiveXianyuData(query), query)
 	}
 	for _, query := range []string{
 		"支持七天无理由退货吗？", "兑换码通过什么方式发给我？", "同城自提要注意什么？",
 	} {
-		require.False(t, requiresLiveXianyuData(query), query)
+		require.False(t, rag.RequiresLiveXianyuData(query), query)
 	}
 }
 
@@ -221,6 +222,41 @@ func TestMessageHandleIsIdempotentAndOwnerIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, total)
 	require.Empty(t, other)
+}
+
+func TestInboundTextCreatesCustomerReplyTaskAndOutboxOnce(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.Product{}, &model.Message{}, &model.CustomerReplyTask{}, &model.BusinessEvent{}))
+	require.NoError(t, db.Exec(`CREATE TABLE rag_outbox (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE,
+		aggregate_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL,
+		schema_version INTEGER NOT NULL, routing_key TEXT NOT NULL, payload JSON NOT NULL, status TEXT NOT NULL
+	)`).Error)
+	account := model.Account{OwnerID: 31, ExternalUserID: "seller", Label: "客服测试账号", Status: "ready", Enabled: true}
+	require.NoError(t, db.Create(&account).Error)
+	product := model.Product{OwnerID: account.OwnerID, AccountID: account.ID, ExternalProductID: "item-text", Title: "测试商品"}
+	require.NoError(t, db.Create(&product).Error)
+	service := &Message{db: db, events: &BusinessEvent{db: db}, customerTasks: infra.NewRAGTaskStore(db)}
+	message := protocol.ChatMessage{
+		PNMID: "buyer-text-1", SessionID: "session-text", ContentType: 1, Content: "这个商品支持什么用途？",
+		SenderUserID: "buyer", ProductID: product.ExternalProductID, MessageTime: 100,
+	}
+
+	require.NoError(t, service.handleParsed(t.Context(), account.ID, []protocol.ChatMessage{message}, false))
+	require.NoError(t, service.handleParsed(t.Context(), account.ID, []protocol.ChatMessage{message}, false))
+	var messageCount, taskCount, outboxCount int64
+	require.NoError(t, db.Model(&model.Message{}).Count(&messageCount).Error)
+	require.NoError(t, db.Model(&model.CustomerReplyTask{}).Count(&taskCount).Error)
+	require.NoError(t, db.Table("rag_outbox").Count(&outboxCount).Error)
+	require.EqualValues(t, 1, messageCount)
+	require.EqualValues(t, 1, taskCount)
+	require.EqualValues(t, 1, outboxCount)
+	var task model.CustomerReplyTask
+	require.NoError(t, db.First(&task).Error)
+	require.Equal(t, account.OwnerID, task.OwnerID)
+	require.Equal(t, product.ID, task.ProductID)
+	require.Equal(t, model.CustomerReplyTaskPending, task.Status)
 }
 
 // TestMessageListFiltersByExplicitFields 验证对应测试场景。
