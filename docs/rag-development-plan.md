@@ -660,7 +660,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 - [ ] 建立从上传、构建、发布、检索、客服回复到轨迹的端到端测试。
 - [ ] 验证空库初始化、现有库 Goose 升级、备份恢复、回滚和对象/索引清理。
-- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；默认栈健康，隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。知识构建/检索全链路仍未验收。
+- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及 Server/Worker 镜像构建通过，当前运行栈未重启且 Worker `/ready`、Server `/health` 返回成功；隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。知识构建/检索全链路仍未验收。
 - [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
 - [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
 
@@ -689,7 +689,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息可生成带授权证据的人工建议，界面展示证据并预填草稿；常见库存、价格、订单与物流问题在建议和关键词自动回复入口均被保守拦截，不会进入静态 RAG/自动规则发送；Service/API 测试通过，RAG 建议发送仍需人工点击 | 关键词意图拦截并非通用分类器，未覆盖表达必须由人工复核；无客服专用 Profile/Worker/任务 Outbox/ready 事件、会话串行和自动发送前复核。真实账号发送未获授权 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness、Token/成本指标、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent、RabbitMQ 任务 Header 传播、Worker 构建消费 Span 和不含正文的客服建议消息/账号关联 Span 已实现，隐私回归测试及受影响 Go 测试/vet 通过 | 尚无完整 Agent/Event/审批/最终发送关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练和备份恢复演练 |
-| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化、009→015 升级和隔离栈备份恢复记录已验证；默认 pgvector 服务健康检查返回成功，Worker ready 成功，Web `/agent/` 返回 200；隔离 Milvus Profile 下 Server/Worker 健康且知识库未登录 API 返回预期 401；默认/Milvus Compose 配置校验、前端构建、Go 全仓测试/vet 通过；新增 [RAG 部署与运维](rag-operations.md) | 当前活动栈未切换 Provider；Milvus 知识构建到检索全链路、客服真实端到端、生产升级失败回滚及正式备份恢复演练未完成 |
+| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化、009→015 升级和隔离栈备份恢复记录已验证；本轮全仓 Go 测试/vet、前端格式/lint/build、默认/Milvus Compose 配置校验、Server/Worker 镜像构建通过；当前运行栈未重启，Worker `/ready`、Server `/health` 返回成功；隔离 Milvus Profile 下 Server/Worker 健康且知识库未登录 API 返回预期 401；新增 [RAG 部署与运维](rag-operations.md) | 当前活动栈未切换 Provider；Milvus 知识构建到检索全链路、客服真实端到端、生产升级失败回滚及正式备份恢复演练未完成 |
 
 ### 延后验证项
 
