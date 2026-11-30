@@ -11,6 +11,10 @@ import (
 
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 )
@@ -187,8 +191,15 @@ func HandleBuildDelivery(
 	workerID string,
 	executor BuildTaskExecutor,
 	delivery RabbitDelivery,
-) error {
+) (runErr error) {
 	ctx = extractTraceContext(ctx, delivery.Headers)
+	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "rag.build_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
+	defer span.End()
+	defer func() {
+		if runErr != nil {
+			span.SetStatus(codes.Error, "build task delivery failed")
+		}
+	}()
 	if delivery.Type != rag.BuildTaskEventV1 || strings.TrimSpace(delivery.MessageId) == "" {
 		return delivery.Reject(false)
 	}
@@ -196,6 +207,7 @@ func HandleBuildDelivery(
 	if err != nil {
 		return delivery.Reject(false)
 	}
+	span.SetAttributes(attribute.Int64("rag.task.id", message.TaskID), attribute.Int64("rag.document_version.id", message.DocumentVersionID))
 	lease := time.Duration(settings.LeaseSeconds) * time.Second
 	claim, err := store.ClaimBuildTask(ctx, message.TaskID, message.DocumentVersionID, workerID, lease)
 	if err != nil {
