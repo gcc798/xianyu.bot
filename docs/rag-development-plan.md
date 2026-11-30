@@ -531,7 +531,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 - [x] 完善 Keyword Retrieval、Dense/Keyword 并行执行和 RRF 融合。
 - [x] 实现 Parent-Child Retrieval、结构化 Chunk 扩展和上下文预算裁剪。
 - [x] 实现可选 Reranker、失败降级和候选批量限制。
-- [x] 将已实现策略和参数标识为固定版本 Retrieval Profile；数据库实验配置版本化仍未实现。
+- [x] 将已实现策略和参数保存为数据库不可变 Retrieval Profile 快照，通过 API 列举、创建和解析，禁止覆盖既有 ID。
 
 **验收标准**：
 
@@ -542,7 +542,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 06 完成；Profile、Rewrite、RRF、Parent-Child 和可选 Reranker 已实现，缺固定 Qrels 消融证据和超时专项验收。
+- [ ] Phase 06 功能实现已覆盖；固定 Profile、Rewrite、RRF、Parent-Child、可选 Reranker、数据库快照及 API 已实现，隔离集成测试验证 Reranker 超时后基础检索/回答成功并记录 `reranker_unavailable`。阶段质量验收仍缺经人工核验的固定 Qrels 消融证据，不能据此确定默认 Profile 或宣称策略收益。
 
 ### Phase 07：知识库管理前端与检索实验室
 
@@ -687,7 +687,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 03 VectorStore 与双实现 | 已完成 | 2026-11-30 | pgvector 与 Milvus 3.0.5 共用契约通过真实组件测试：三种距离、幂等/配置冲突、批次参数失败不落库、owner/账号/商品隔离、Metadata Filter、删除、分页回读；双向索引复制和复制后双读结果一致；`go test` 与 `go vet` 受影响包通过 | 大索引 Milvus Strong-consistency 计数开销待 Phase 11 容量压测；旧版本清理接入知识库生命周期 |
 | Phase 04 知识管理与构建 Pipeline | 已完成 | 2026-11-30 | 文本 Pipeline 与 DOCX RustFS 上传在隔离 PostgreSQL/pgvector/RustFS/Tika 通过解析、重复上传幂等、发布和切片预览；对象回收测试覆盖 RustFS 删除失败及恢复；5 类文档金标准 5/5；商品解绑撤权和 30 天退休索引清理通过；新增 Embedding 故障重试并由第二 Worker 完成的发布指针原子切换测试 | 真实文档业务预期仍需人工确认，Phase 09/11 处理 |
 | Phase 05 基础 RAG | 已完成 | 2026-11-30 | Dense/关键词召回、范围校验、Context Builder、带证据回答、只读 Agent Tool 与脱敏 Retrieval Run 审计已实现；隔离 PostgreSQL/pgvector/API 测试确认 API/Tool 的同 owner/account 索引版本和证据一致，并覆盖提示注入、无结果、越权、Embedding 503、Reranker 超时及脱敏审计 | 人工业务 Qrels 核验属于 Phase 09，不用于提前选型 |
-| Phase 06 Advanced RAG | 部分实现 | - | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；隔离 PostgreSQL/pgvector Pipeline 集成测试新增 Reranker 请求超时后证据/回答继续成功及 `reranker_unavailable` 降级断言 | 缺业务 Qrels 消融结果；Profile 未存为可版本化数据库实验配置，不能证明策略收益或确定默认值 |
+| Phase 06 Advanced RAG | 实现完成、效果验收待数据 | 2026-11-30 | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；`rag_retrieval_profiles` 迁移保存不可变配置快照，API 可列举/追加；隔离 PostgreSQL/pgvector Pipeline 集成测试验证 Reranker 请求超时后证据/回答继续成功并记录 `reranker_unavailable` | 缺经人工核验的业务 Qrels 消融结果；不据合成或未核验数据证明策略收益，也不确定最终默认值 |
 | Phase 07 管理前端与检索实验室 | 部分实现 | - | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑 API 调用及检索运行 ID 展示已实现；`npm run check` 通过；独立浏览器登录页无控制台错误 | 无授权凭据，后台上传、绑定、解绑、构建、重试和检索真实后端流程未验收；显式回滚、逐阶段分数和 Token 用量缺失 |
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；结果仅保存为待审核建议，API owner 隔离，工作台轮询后预填草稿；实时库存/价格/订单/物流问题不走静态 RAG；本次新增耗尽重试后的过期租约终态回归测试 | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness、Token/成本指标、许可明确公开集和人工业务核验缺失 |
