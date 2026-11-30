@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,10 @@ func run() error {
 	}
 	defer datasetFile.Close()
 	dataset, err := rag.DecodeEvaluationDataset(datasetFile)
+	if err != nil {
+		return err
+	}
+	documentIDs, err := resolveDatabaseDocumentIDs(dataset)
 	if err != nil {
 		return err
 	}
@@ -115,6 +120,13 @@ func run() error {
 	if err := db.WithContext(ctx).Where("id = ? AND owner_id = ?", options.accountID, options.ownerID).Take(&account).Error; err != nil {
 		return fmt.Errorf("评估账号不属于指定 owner: %w", err)
 	}
+	var ownedDocumentCount int64
+	if err := db.WithContext(ctx).Table("rag_documents").Where("owner_id = ? AND id IN ?", options.ownerID, documentIDs).Count(&ownedDocumentCount).Error; err != nil {
+		return fmt.Errorf("校验评估语料文档归属: %w", err)
+	}
+	if ownedDocumentCount != int64(len(documentIDs)) {
+		return fmt.Errorf("评估语料包含不属于 owner %d 或不存在的数据库文档 ID", options.ownerID)
+	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if options.outputPath != "" {
@@ -127,4 +139,22 @@ func run() error {
 		encoder.SetIndent("", "  ")
 	}
 	return encoder.Encode(report)
+}
+
+func resolveDatabaseDocumentIDs(dataset rag.EvaluationDataset) ([]uint, error) {
+	documentIDs := make([]uint, 0, len(dataset.Corpus))
+	seen := make(map[uint]struct{}, len(dataset.Corpus))
+	for _, document := range dataset.Corpus {
+		id, err := strconv.ParseUint(document.ID, 10, 64)
+		if err != nil || id == 0 || uint64(uint(id)) != id {
+			return nil, fmt.Errorf("语料 ID %q 必须是数据库 rag_documents.id；评估结果不会自动推测 ID 映射", document.ID)
+		}
+		databaseID := uint(id)
+		if _, exists := seen[databaseID]; exists {
+			return nil, fmt.Errorf("评估语料重复数据库文档 ID %d", databaseID)
+		}
+		seen[databaseID] = struct{}{}
+		documentIDs = append(documentIDs, databaseID)
+	}
+	return documentIDs, nil
 }
