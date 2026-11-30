@@ -28,11 +28,16 @@ type ExperimentProfileResult struct {
 
 // ExperimentReport 固定数据版本、核验状态和各检索策略的比较结果。
 type ExperimentReport struct {
-	DatasetName    string                    `json:"datasetName"`
-	DatasetVersion string                    `json:"datasetVersion"`
-	DatasetReview  string                    `json:"datasetReviewStatus"`
-	GeneratedAt    time.Time                 `json:"generatedAt"`
-	Profiles       []ExperimentProfileResult `json:"profiles"`
+	DatasetSchemaVersion string                    `json:"datasetSchemaVersion"`       // DatasetSchemaVersion 固定评估文件结构版本。
+	DatasetName          string                    `json:"datasetName"`                // DatasetName 是数据集稳定名称。
+	DatasetVersion       string                    `json:"datasetVersion"`             // DatasetVersion 固定语料和标注版本。
+	DatasetKind          string                    `json:"datasetKind"`                // DatasetKind 区分业务集与通用公开集。
+	DatasetSource        string                    `json:"datasetSource"`              // DatasetSource 记录数据来源。
+	DatasetLicense       string                    `json:"datasetLicense"`             // DatasetLicense 保留使用许可说明。
+	DatasetReview        string                    `json:"datasetReviewStatus"`        // DatasetReview 阻止待审数据被误认为已核验。
+	DatasetReviewers     []string                  `json:"datasetReviewers,omitempty"` // DatasetReviewers 记录人工核验人员。
+	GeneratedAt          time.Time                 `json:"generatedAt"`
+	Profiles             []ExperimentProfileResult `json:"profiles"`
 }
 
 // RankingExecutor 按不可变 Profile 执行一个查询并返回有序文档 ID。
@@ -51,7 +56,11 @@ func RunRetrievalExperiment(ctx context.Context, dataset EvaluationDataset, prof
 			return ExperimentReport{}, errors.New("检索实验 K 值必须大于零")
 		}
 	}
-	report := ExperimentReport{DatasetName: dataset.Name, DatasetVersion: dataset.Version, DatasetReview: dataset.ReviewStatus, GeneratedAt: time.Now().UTC()}
+	report := ExperimentReport{
+		DatasetSchemaVersion: dataset.SchemaVersion, DatasetName: dataset.Name, DatasetVersion: dataset.Version,
+		DatasetKind: dataset.Kind, DatasetSource: dataset.Source, DatasetLicense: dataset.License,
+		DatasetReview: dataset.ReviewStatus, DatasetReviewers: slices.Clone(dataset.Reviewers), GeneratedAt: time.Now().UTC(),
+	}
 	for _, profile := range profiles {
 		if profile.ID == "" || profile.Version == "" {
 			return ExperimentReport{}, errors.New("检索实验 Profile 必须固定 ID 和版本")
