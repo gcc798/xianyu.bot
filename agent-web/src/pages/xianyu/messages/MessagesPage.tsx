@@ -148,6 +148,10 @@ export function Component() {
     setSuggestingMessageId(record.ID);
     try {
       const suggestion = await messagesApi.suggestReply(record.ID);
+      if (suggestion.answerStatus === "requires_live_data") {
+        message.warning("该问题需要读取实时商品或订单信息，请核对业务数据后人工回复");
+        return;
+      }
       if (
         suggestion.answerStatus !== "generated" ||
         !suggestion.answer ||

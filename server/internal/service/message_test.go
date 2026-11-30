@@ -69,6 +69,41 @@ func TestConversationLockSerializesTakeoverAndReply(t *testing.T) {
 	}
 }
 
+func TestRequiresLiveXianyuData(t *testing.T) {
+	for _, query := range []string{
+		"这个商品还有货吗？", "现在多少钱", "订单到哪了", "快递物流有更新吗", "退款进度怎么样",
+	} {
+		require.True(t, requiresLiveXianyuData(query), query)
+	}
+	for _, query := range []string{
+		"支持七天无理由退货吗？", "兑换码通过什么方式发给我？", "同城自提要注意什么？",
+	} {
+		require.False(t, requiresLiveXianyuData(query), query)
+	}
+}
+
+func TestSuggestReplyRoutesLiveQuestionsAwayFromStaticRAG(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Message{}))
+	incoming := model.Message{
+		OwnerID: 10, AccountID: 20, PNMID: "live-question", SessionID: "session-1",
+		ContentType: 1, Content: "这个商品还有货吗？", SenderUserID: "buyer-1", Direction: "inbound",
+	}
+	require.NoError(t, db.Create(&incoming).Error)
+
+	searchCalled := false
+	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error) {
+		searchCalled = true
+		return infra.RAGRetrievalResult{}, nil
+	}}
+	suggestion, err := service.SuggestReply(t.Context(), incoming.OwnerID, incoming.ID)
+	require.NoError(t, err)
+	require.Equal(t, customerSuggestionLiveData, suggestion.AnswerStatus)
+	require.Empty(t, suggestion.Evidence)
+	require.False(t, searchCalled)
+}
+
 // TestMessageHandleIsIdempotentAndOwnerIsolated 验证对应测试场景。
 func TestMessageHandleIsIdempotentAndOwnerIsolated(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

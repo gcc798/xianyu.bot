@@ -12,6 +12,7 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
 	xyResponse "github.com/gcc798/xianyu.bot/internal/model/response"
+	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -24,6 +25,7 @@ const virtualProductFallbackReply = "虚拟商品，下单自动网盘发货"
 const (
 	customerSuggestionTopK        = 8
 	customerSuggestionTokenBudget = 1200
+	customerSuggestionLiveData    = "requires_live_data"
 )
 
 // textSender 描述消息服务需要的闲鱼文本发送能力。
@@ -308,6 +310,9 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (in
 	if item.Direction != "inbound" || item.ContentType != 1 || strings.TrimSpace(item.Content) == "" {
 		return infra.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
 	}
+	if requiresLiveXianyuData(item.Content) {
+		return infra.RAGRetrievalResult{AnswerStatus: customerSuggestionLiveData, Evidence: []rag.Evidence{}}, nil
+	}
 	var productID uint
 	if item.ExternalProductID != "" {
 		err := s.db.WithContext(ctx).Model(&model.Product{}).Select("id").
@@ -318,6 +323,18 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (in
 		}
 	}
 	return s.assistant(ctx, ownerID, item.AccountID, productID, item.Content, customerSuggestionTopK, customerSuggestionTokenBudget)
+}
+
+func requiresLiveXianyuData(query string) bool {
+	for _, phrase := range []string{
+		"还有货", "有货吗", "有库存", "库存", "卖掉了吗", "卖出去了吗", "现在能买", "当前价格", "现在多少钱",
+		"发货了吗", "发出了吗", "订单到哪", "订单状态", "物流", "快递到哪", "包裹在哪", "签收了吗", "退款进度", "付款了吗",
+	} {
+		if strings.Contains(query, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // Reply 接管目标会话、发送人工回复并保存本地出站记录。

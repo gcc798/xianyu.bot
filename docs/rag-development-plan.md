@@ -578,6 +578,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 **核心开发任务**：
 
 - [x] 提供认证 owner 范围内的入站文本 RAG 回复建议，显示来源证据并仅预填人工草稿，不自动发送。
+- [x] 对常见库存、价格、订单和物流实时问题保守拒绝静态知识回答；该规则不是通用意图模型，未覆盖表达仍需人工检查。
 - [ ] 定义客服 Agent Profile、Prompt、上下文、工具白名单、预算和降级策略，与运营 Agent 隔离。
 - [ ] 在现有消息入库事务中创建幂等客服任务和 Outbox，实现 Worker 端账号 + 会话级串行、取消和恢复。
 - [ ] 实现意图识别、基础 RAG Workflow、Agentic RAG 和静态知识/实时 Tool 路由。
@@ -594,7 +595,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 08 完成；新增人工审核建议入口，但客服 Agent Worker、任务 Outbox/ready、安全发送闭环均未完成。真实闲鱼账号不得用模拟验收替代。
+- [ ] Phase 08 完成；新增人工审核建议入口及常见实时意图静态 RAG 拦截，但客服 Agent Worker、任务 Outbox/ready、安全发送闭环均未完成。真实闲鱼账号不得用模拟验收替代。
 
 ### Phase 09：RAG Evaluation 与 Benchmark
 
@@ -685,7 +686,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 05 基础 RAG | 已完成 | 2026-11-30 | Dense/关键词召回、范围校验、Context Builder、带证据回答、只读 Agent Tool 与脱敏 Retrieval Run 审计已实现；隔离 PostgreSQL/pgvector/API 测试确认 API/Tool 的同 owner/account 索引版本和证据一致，并覆盖提示注入、无结果、越权、Embedding 503、Reranker 超时及脱敏审计 | 人工业务 Qrels 核验属于 Phase 09，不用于提前选型 |
 | Phase 06 Advanced RAG | 部分实现 | - | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；隔离 PostgreSQL/pgvector Pipeline 集成测试新增 Reranker 请求超时后证据/回答继续成功及 `reranker_unavailable` 降级断言 | 缺业务 Qrels 消融结果；Profile 未存为可版本化数据库实验配置，不能证明策略收益或确定默认值 |
 | Phase 07 管理前端与检索实验室 | 部分实现 | - | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑 API 调用及检索运行 ID 展示已实现；`npm run check` 通过；独立浏览器登录页无控制台错误 | 无授权凭据，后台上传、绑定、解绑、构建、重试和检索真实后端流程未验收；显式回滚、逐阶段分数和 Token 用量缺失 |
-| Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息可生成带授权证据的人工建议，界面展示证据并预填草稿；建议 API/Service 测试通过，发送仍需人工点击 | 无客服专用 Profile/Worker/任务 Outbox/ready 事件、会话串行和自动发送前复核；不具备自动客服闭环。真实账号发送未获授权，不能标记通过 |
+| Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息可生成带授权证据的人工建议，界面展示证据并预填草稿；常见库存、价格、订单与物流问题被转为实时数据提示且不调用静态 RAG；Service/API 测试通过，发送仍需人工点击 | 关键词意图拦截并非通用分类器，未覆盖表达必须由人工复核；无客服专用 Profile/Worker/任务 Outbox/ready 事件、会话串行和自动发送前复核。真实账号发送未获授权 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG 和逐查询/P50/P95 时延；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness/成本吞吐指标、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent 和 RabbitMQ 任务 Header 传播已实现，传播单测及全仓 Go 验证通过 | 尚无完整 Agent/消息/审批关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练和备份恢复演练 |
 | Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库 Goose 初始化、009→015 升级和隔离栈备份恢复记录已验证；默认 pgvector 服务健康检查返回成功，Worker ready 成功，Web `/agent/` 返回 200；默认/Milvus Compose 配置校验、前端构建、Go 全仓测试/vet 通过；新增 [RAG 部署与运维](rag-operations.md) | 本轮未重启现有栈；Milvus 应用全栈运行、真实知识构建至客服端到端、生产升级失败回滚及正式备份恢复演练未完成 |
