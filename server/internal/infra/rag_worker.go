@@ -324,11 +324,7 @@ func HandleCustomerReplyDelivery(
 		}
 		return republishCustomerReplyDelivery(ctx, broker, delivery)
 	}
-	status := model.CustomerReplyTaskReady
-	if result.AnswerStatus != "generated" || strings.TrimSpace(result.Answer) == "" {
-		status = model.CustomerReplyTaskNeedsHuman
-		result.Answer = ""
-	}
+	status, result := prepareCustomerReplyResult(result)
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		_, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "result_encode_failed", false)
@@ -350,6 +346,17 @@ func HandleCustomerReplyDelivery(
 		return delivery.Nack(false, true)
 	}
 	return delivery.Ack(false)
+}
+
+func prepareCustomerReplyResult(result RAGRetrievalResult) (string, RAGRetrievalResult) {
+	if result.AnswerStatus != "generated" || strings.TrimSpace(result.Answer) == "" || len(result.Evidence) == 0 {
+		if result.AnswerStatus == "generated" && len(result.Evidence) == 0 {
+			result.AnswerStatus = "insufficient_evidence"
+		}
+		result.Answer = ""
+		return model.CustomerReplyTaskNeedsHuman, result
+	}
+	return model.CustomerReplyTaskReady, result
 }
 
 func executeCustomerReplyTaskWithHeartbeat(

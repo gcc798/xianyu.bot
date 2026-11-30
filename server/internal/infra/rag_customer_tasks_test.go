@@ -136,6 +136,41 @@ func TestCustomerReplyTaskClaimCompletionAndTakeoverCancellation(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCustomerReplyResultRequiresEvidenceBeforeReady(t *testing.T) {
+	tests := []struct {
+		name             string
+		result           RAGRetrievalResult
+		wantStatus       string
+		wantAnswerStatus string
+		wantAnswer       string
+	}{
+		{
+			name:       "grounded answer",
+			result:     RAGRetrievalResult{AnswerStatus: "generated", Answer: "已核验建议", Evidence: []rag.Evidence{{ChunkID: "chunk-1"}}},
+			wantStatus: model.CustomerReplyTaskReady, wantAnswerStatus: "generated", wantAnswer: "已核验建议",
+		},
+		{
+			name:       "generated answer without evidence",
+			result:     RAGRetrievalResult{AnswerStatus: "generated", Answer: "无来源建议"},
+			wantStatus: model.CustomerReplyTaskNeedsHuman, wantAnswerStatus: "insufficient_evidence",
+		},
+		{
+			name:       "non-generated answer",
+			result:     RAGRetrievalResult{AnswerStatus: "unavailable", Answer: "部分文本", Evidence: []rag.Evidence{{ChunkID: "chunk-1"}}},
+			wantStatus: model.CustomerReplyTaskNeedsHuman, wantAnswerStatus: "unavailable",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, result := prepareCustomerReplyResult(test.result)
+			require.Equal(t, test.wantStatus, status)
+			require.Equal(t, test.wantAnswerStatus, result.AnswerStatus)
+			require.Equal(t, test.wantAnswer, result.Answer)
+		})
+	}
+}
+
 func TestClaimCustomerReplyTaskRecoversExpiredLeaseAtAttemptLimit(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)

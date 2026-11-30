@@ -379,7 +379,10 @@ func TestCustomerReplyTaskOutboxAndRabbitMQWorkerIntegration(t *testing.T) {
 		require.Equal(t, task.ID, receivedTask.ID)
 		require.Equal(t, message.ID, trigger.ID)
 		executions.Add(1)
-		return RAGRetrievalResult{Status: "completed", AnswerStatus: "generated", Answer: "已核验建议", Evidence: []rag.Evidence{}}, nil
+		return RAGRetrievalResult{
+			Status: "completed", AnswerStatus: "generated", Answer: "已核验建议",
+			Evidence: []rag.Evidence{{ChunkID: "integration-chunk", Content: "商品特征说明", SourceURI: "kb://integration"}},
+		}, nil
 	}
 	require.NoError(t, HandleCustomerReplyDelivery(t.Context(), store, broker, workerTestSettings(), "customer-reply-worker", executor, delivery))
 	completed, err := store.GetOwnedCustomerReplyTask(t.Context(), message.OwnerID, message.ID)
