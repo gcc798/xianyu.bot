@@ -270,6 +270,58 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	})
 }
 
+func TestRAGIndexHistoryRollbackIsOwnerScopedAndAtomic(t *testing.T) {
+	dsn := os.Getenv("TEST_PGVECTOR_DSN")
+	if dsn == "" {
+		t.Skip("TEST_PGVECTOR_DSN is required")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, MigratePostgres(t.Context(), db))
+
+	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
+	account := model.Account{OwnerID: ownerID, Label: "RAG rollback integration", Status: "unconfigured", Enabled: true}
+	require.NoError(t, db.Create(&account).Error)
+	kb, err := NewRAGKnowledgeStore(db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Rollback test", "integration", false)
+	require.NoError(t, err)
+	store := NewRAGKnowledgeStore(db)
+	first := model.RAGIndexVersion{ID: "rollback-first-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: ragPipelineVersion, State: string(rag.IndexRetired), RetiredAt: new(time.Now().Add(-time.Minute))}
+	second := model.RAGIndexVersion{ID: "rollback-second-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: ragPipelineVersion, State: string(rag.IndexPublished)}
+	require.NoError(t, db.Create(&first).Error)
+	require.NoError(t, db.Create(&second).Error)
+	require.NoError(t, db.Model(&kb).Update("published_index_version_id", second.ID).Error)
+
+	versions, err := store.ListIndexVersions(t.Context(), ownerID, kb.ID)
+	require.NoError(t, err)
+	require.Len(t, versions, 2)
+	_, err = store.ListIndexVersions(t.Context(), ownerID+1, kb.ID)
+	require.ErrorIs(t, err, rag.ErrInvalidRequest)
+	require.ErrorIs(t, store.RollbackIndex(t.Context(), ownerID+1, kb.ID, first.ID), rag.ErrInvalidRequest)
+	require.NoError(t, store.RollbackIndex(t.Context(), ownerID, kb.ID, first.ID))
+
+	var current model.RAGKnowledgeBase
+	require.NoError(t, db.First(&current, kb.ID).Error)
+	require.Equal(t, first.ID, current.PublishedIndexVersionID)
+	var restored, retired model.RAGIndexVersion
+	require.NoError(t, db.First(&restored, "id = ?", first.ID).Error)
+	require.NoError(t, db.First(&retired, "id = ?", second.ID).Error)
+	require.Equal(t, string(rag.IndexPublished), restored.State)
+	require.Nil(t, restored.RetiredAt)
+	require.Equal(t, string(rag.IndexRetired), retired.State)
+	require.NotNil(t, retired.RetiredAt)
+
+	t.Cleanup(func() {
+		for _, versionID := range []string{first.ID, second.ID} {
+			_ = db.Exec("DELETE FROM rag_index_versions WHERE id = ?", versionID).Error
+		}
+		_ = db.Exec("DELETE FROM rag_knowledge_bases WHERE id = ?", kb.ID).Error
+		_ = db.Unscoped().Delete(&model.Account{}, account.ID).Error
+	})
+}
+
 func TestRAGBuildRetryKeepsPublishedIndexUntilAnotherWorkerCompletes(t *testing.T) {
 	dsn := os.Getenv("TEST_PGVECTOR_DSN")
 	if dsn == "" {

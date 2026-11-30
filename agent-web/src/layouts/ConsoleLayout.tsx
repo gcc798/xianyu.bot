@@ -24,6 +24,7 @@ const routeTitles: Record<string, string> = {
   "/resources": "资源库",
   "/resources/tasks": "采集任务",
   "/resources/files": "文件运维",
+  "/rag/knowledge": "知识库",
   "/profile": "个人设置",
   "/telegram/overview": "Telegram 总览",
   "/telegram/dialogs": "Telegram 会话",
@@ -71,6 +72,7 @@ export default function ConsoleLayout() {
         { key: "/resources", label: "资源库" },
         { key: "/resources/tasks", label: "采集任务" },
         { key: "/resources/files", label: "文件运维" },
+        { key: "/rag/knowledge", label: "知识库" },
       ],
     },
     {

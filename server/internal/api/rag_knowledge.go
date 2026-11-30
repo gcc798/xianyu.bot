@@ -71,6 +71,38 @@ func (a *RAGKnowledgeAPI) ListBuildTasks(c *gin.Context) {
 	response.OkWithData(result, c)
 }
 
+// ListIndexVersions 返回指定知识库的版本历史。
+func (a *RAGKnowledgeAPI) ListIndexVersions(c *gin.Context) {
+	var input request.RAGKnowledgeTasksSearch
+	if err := c.ShouldBindQuery(&input); err != nil {
+		response.FailWithMessage(err.Error(), c)
+		return
+	}
+	versions, err := a.knowledge.ListIndexVersions(c.Request.Context(), security.GetUserID(c), input.KnowledgeBaseID, security.GetUserAuthorityID(c) == ragAdministratorAuthorityID)
+	if err != nil {
+		failRAGKnowledge("查询知识库索引历史失败", err, c)
+		return
+	}
+	response.OkWithData(versions, c)
+}
+
+// RollbackIndex 确认后将知识库切回指定的保留索引版本。
+func (a *RAGKnowledgeAPI) RollbackIndex(c *gin.Context) {
+	var input struct {
+		KnowledgeBaseID uint   `json:"knowledgeBaseId" binding:"required,gt=0"`
+		IndexVersionID  string `json:"indexVersionId" binding:"required,max=128"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.FailWithMessage(err.Error(), c)
+		return
+	}
+	if err := a.knowledge.RollbackIndex(c.Request.Context(), security.GetUserID(c), input.KnowledgeBaseID, input.IndexVersionID, security.GetUserAuthorityID(c) == ragAdministratorAuthorityID); err != nil {
+		failRAGKnowledge("回滚知识库索引失败", err, c)
+		return
+	}
+	response.OkWithMessage("知识库索引已回滚", c)
+}
+
 // CreateKnowledgeBase 按认证用户和角色创建知识库。
 func (a *RAGKnowledgeAPI) CreateKnowledgeBase(c *gin.Context) {
 	var input request.CreateRAGKnowledgeBase

@@ -45,6 +45,11 @@ export const router = createBrowserRouter(
               HydrateFallback: RouteFallback,
             },
             {
+              path: "rag/knowledge",
+              lazy: () => import("../pages/rag/RAGKnowledgePage"),
+              HydrateFallback: RouteFallback,
+            },
+            {
               path: "profile",
               lazy: () => import("../pages/profile/ProfilePage"),
               HydrateFallback: RouteFallback,

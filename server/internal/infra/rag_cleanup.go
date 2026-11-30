@@ -12,6 +12,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const ragArtifactCleanupBatchSize = 100
@@ -75,11 +76,20 @@ func cleanupRetiredRAGIndexes(ctx context.Context, db *gorm.DB, vectorStore rag.
 		}
 		var claimed model.RAGIndexVersion
 		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var knowledgeBase model.RAGKnowledgeBase
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", index.KnowledgeBaseID).First(&knowledgeBase).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return err
+			}
+			if knowledgeBase.PublishedIndexVersionID == index.ID {
+				return nil
+			}
 			if err := tx.Raw(`SELECT version.* FROM rag_index_versions AS version
-				JOIN rag_knowledge_bases AS kb ON kb.id = version.knowledge_base_id
-				WHERE version.id = ? AND version.state IN ? AND version.retired_at < ?
-				AND kb.published_index_version_id IS DISTINCT FROM version.id FOR UPDATE OF version`,
-				index.ID, []string{string(rag.IndexRetired), ragIndexDeleting}, cutoff).Scan(&claimed).Error; err != nil {
+				WHERE version.id = ? AND version.knowledge_base_id = ? AND version.state IN ? AND version.retired_at < ?
+				FOR UPDATE`,
+				index.ID, knowledgeBase.ID, []string{string(rag.IndexRetired), ragIndexDeleting}, cutoff).Scan(&claimed).Error; err != nil {
 				return err
 			}
 			if claimed.ID == "" {

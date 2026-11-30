@@ -22,6 +22,7 @@ func (r *RAGKnowledgeRouter) Init(private *gin.RouterGroup) {
 	group.GET("profiles", r.api.RAGKnowledge.ListRetrievalProfiles)
 	group.GET("documents", r.api.RAGKnowledge.ListDocuments)
 	group.GET("tasks", r.api.RAGKnowledge.ListBuildTasks)
+	group.GET("knowledge-bases/index-versions", r.api.RAGKnowledge.ListIndexVersions)
 	group.POST("knowledge-bases", r.api.RAGKnowledge.CreateKnowledgeBase)
 	group.POST("documents/text", r.api.RAGKnowledge.CreateTextDocument)
 	group.POST("documents/file", r.api.RAGKnowledge.CreateFileDocument)
@@ -31,5 +32,6 @@ func (r *RAGKnowledgeRouter) Init(private *gin.RouterGroup) {
 	group.POST("query", r.api.RAGKnowledge.Search)
 	group.GET("chunks", r.api.RAGKnowledge.PreviewChunks)
 	group.POST("knowledge-bases/rebuild", r.api.RAGKnowledge.RebuildKnowledgeBase)
+	group.POST("knowledge-bases/rollback", r.api.RAGKnowledge.RollbackIndex)
 	group.POST("documents/delete", r.api.RAGKnowledge.DeleteDocument)
 }

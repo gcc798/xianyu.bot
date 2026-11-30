@@ -79,6 +79,16 @@ func (s *RAGKnowledge) ListBuildTasks(ctx context.Context, ownerID, knowledgeBas
 	return s.store.ListBuildTasks(ctx, ownerID, knowledgeBaseID)
 }
 
+// ListIndexVersions 返回当前用户知识库的索引版本历史。
+func (s *RAGKnowledge) ListIndexVersions(ctx context.Context, ownerID, knowledgeBaseID uint, administrator ...bool) ([]model.RAGIndexVersion, error) {
+	return s.store.ListIndexVersions(ctx, ownerID, knowledgeBaseID, administrator...)
+}
+
+// RollbackIndex 将知识库发布指针原子切换到保留期内的历史索引。
+func (s *RAGKnowledge) RollbackIndex(ctx context.Context, ownerID, knowledgeBaseID uint, indexVersionID string, administrator ...bool) error {
+	return s.store.RollbackIndex(ctx, ownerID, knowledgeBaseID, indexVersionID, administrator...)
+}
+
 // BindProduct 在 Service 信任边界内校验 owner、账号和商品绑定。
 func (s *RAGKnowledge) BindProduct(ctx context.Context, ownerID, knowledgeBaseID, productID uint) error {
 	return s.store.BindProduct(ctx, ownerID, knowledgeBaseID, productID)

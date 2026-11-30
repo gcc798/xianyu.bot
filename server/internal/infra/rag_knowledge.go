@@ -149,6 +149,76 @@ func (s *RAGKnowledgeStore) ListBuildTasks(ctx context.Context, ownerID, knowled
 	return tasks, nil
 }
 
+// ListIndexVersions 返回当前 owner 可管理知识库的索引历史。
+func (s *RAGKnowledgeStore) ListIndexVersions(ctx context.Context, ownerID, knowledgeBaseID uint, administrator ...bool) ([]model.RAGIndexVersion, error) {
+	if ownerID == 0 || knowledgeBaseID == 0 {
+		return nil, rag.ErrInvalidRequest
+	}
+	var kb model.RAGKnowledgeBase
+	kbQuery := s.db.WithContext(ctx).Where("id = ?", knowledgeBaseID)
+	if len(administrator) > 0 && administrator[0] {
+		kbQuery = kbQuery.Where("owner_id IN ?", []uint{ownerID, 0})
+	} else {
+		kbQuery = kbQuery.Where("owner_id = ?", ownerID)
+	}
+	if err := kbQuery.First(&kb).Error; err != nil {
+		return nil, mapRAGKnowledgeError(err)
+	}
+	var versions []model.RAGIndexVersion
+	err := s.db.WithContext(ctx).Where("knowledge_base_id = ? AND owner_id = ?", kb.ID, kb.OwnerID).
+		Order("created_at DESC, id DESC").Find(&versions).Error
+	if err != nil {
+		return nil, fmt.Errorf("查询知识库索引历史: %w", err)
+	}
+	return versions, nil
+}
+
+// RollbackIndex 在知识库行锁保护下恢复保留期内的 retired 索引。
+func (s *RAGKnowledgeStore) RollbackIndex(ctx context.Context, ownerID, knowledgeBaseID uint, indexVersionID string, administrator ...bool) error {
+	if ownerID == 0 || knowledgeBaseID == 0 || strings.TrimSpace(indexVersionID) == "" {
+		return rag.ErrInvalidRequest
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var kb model.RAGKnowledgeBase
+		kbQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", knowledgeBaseID)
+		if len(administrator) > 0 && administrator[0] {
+			kbQuery = kbQuery.Where("owner_id IN ?", []uint{ownerID, 0})
+		} else {
+			kbQuery = kbQuery.Where("owner_id = ?", ownerID)
+		}
+		if err := kbQuery.First(&kb).Error; err != nil {
+			return mapRAGKnowledgeError(err)
+		}
+		var target model.RAGIndexVersion
+		if err := tx.Where("id = ? AND knowledge_base_id = ? AND owner_id = ? AND state = ?", indexVersionID, kb.ID, kb.OwnerID, rag.IndexRetired).First(&target).Error; err != nil {
+			return mapRAGKnowledgeError(err)
+		}
+		if kb.PublishedIndexVersionID == target.ID {
+			return nil
+		}
+		if target.Provider == "" || target.RetiredAt == nil {
+			return rag.ErrInvalidRequest
+		}
+		if kb.PublishedIndexVersionID != "" {
+			result := tx.Model(&model.RAGIndexVersion{}).Where("id = ? AND knowledge_base_id = ? AND owner_id = ? AND state = ?", kb.PublishedIndexVersionID, kb.ID, kb.OwnerID, rag.IndexPublished).
+				Updates(map[string]any{"state": rag.IndexRetired, "retired_at": gorm.Expr("CURRENT_TIMESTAMP")})
+			if result.Error != nil {
+				return fmt.Errorf("退役当前索引版本: %w", result.Error)
+			}
+			if result.RowsAffected != 1 {
+				return rag.ErrInvalidRequest
+			}
+		}
+		if err := tx.Model(&target).Updates(map[string]any{"state": rag.IndexPublished, "published_at": gorm.Expr("CURRENT_TIMESTAMP"), "retired_at": nil}).Error; err != nil {
+			return fmt.Errorf("恢复目标索引版本: %w", err)
+		}
+		if err := tx.Model(&kb).Update("published_index_version_id", target.ID).Error; err != nil {
+			return fmt.Errorf("切换知识库已发布索引: %w", err)
+		}
+		return nil
+	})
+}
+
 // BindProduct 校验商品和知识库归属一致后幂等创建绑定。
 func (s *RAGKnowledgeStore) BindProduct(ctx context.Context, ownerID, knowledgeBaseID, productID uint) error {
 	if ownerID == 0 || knowledgeBaseID == 0 || productID == 0 {
