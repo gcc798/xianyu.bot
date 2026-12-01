@@ -661,9 +661,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 **核心开发任务**：
 
 - [x] 在隔离 PostgreSQL/pgvector 和独立 Milvus Profile 上验证文本知识源→Pipeline→发布→授权检索；Embedding 使用本地 mock，不代替模型质量验收。
-- [ ] 验证文件上传、客服建议任务/Trace 的组合端到端流程，以及获得真实账号授权后的业务发送验收。
-- [x] 在隔离 pgvector PostgreSQL 验证空库 Goose 初始化、`202611200009→202611300018` 现有库升级，以及 PostgreSQL custom-format 逻辑备份恢复后版本/关键表一致。
-- [ ] 验证升级失败回退、生产备份策略、Milvus 数据恢复和对象/索引恢复一致性。
+- [ ] 验证文件上传、客服建议任务/Trace 的组合端到端流程，以及获得真实账号授权后的业务发送验收。文件上传→Worker 构建→授权检索已在隔离 Phase 11 栈通过；客服组合链路因避免继续写共享隔离库，本轮未执行。
+- [x] 在隔离 pgvector PostgreSQL 验证空库 Goose 初始化、`202611200009→202611300019` 现有库升级，以及 PostgreSQL custom-format 逻辑备份恢复后版本/关键表一致。
+- [x] 在隔离库验证故意升级 DDL 失败事务回滚后无半成品，并从升级前 custom-format 备份恢复；生产备份策略、Milvus 数据恢复和对象/索引正式一致性仍待维护窗口。
 - [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及 Server/Worker 镜像构建通过，当前运行栈未重启且 Worker `/ready`、Server `/health` 返回成功；此前隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。文本知识构建/检索通过独立 Milvus 组件集成测试，完整容器栈和文件上传链路仍待验收。
 - [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
 - [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
@@ -693,7 +693,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；只有有证据的生成答案可进入 `ready`，无证据答案清空并转人工；建议 API owner 隔离，工作台轮询后预填草稿；隔离 PostgreSQL/RabbitMQ 验证 Outbox Confirm 到消费者完成的真实组件闭环；实时库存/价格/订单/物流问题不走静态 RAG | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属；在线回答结果及脱敏检索审计持久化 Provider 实际返回的回答 Token，检索实验室可展示；隔离集成测试校验 10/8/18 输入/输出/总 Token | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；成本无价格版本，Judge 校准、Faithfulness、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 自动化完成、外部验收待办 | 2026-12-01 | Retrieval Run 保存脱敏配置/证据/降级/耗时/回答 Token；OTLP/HTTP Trace、Outbox/RabbitMQ/Worker 跨进程传播已实现；Server/Worker `/metrics`、Dashboard 和确定性故障告警已验证；安全审计、恶意/超大文件、128 事件/8 Relay 风暴、死信、租约、Provider、VectorStore 与 RustFS 故障形成 [验收记录](rag-security-resilience-verification.md) | 尚无完整审批/最终发送关联 Trace；缺真实账号发送链路、代表性生产负载/SLO 和生产恢复窗口/签字，不以隔离结果冒充通过 |
-| Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库初始化升级至 `018`、隔离现有库 `009→018` 升级均通过；独立 PostgreSQL custom-format 逻辑备份恢复到空目标库后 Goose 版本仍为 `018` 且 4 张关键表存在；隔离 pgvector 与独立 Milvus Profile 的文本 Pipeline 构建/发布/授权检索均通过；本轮全仓 Go 测试/vet、默认/Milvus Compose 解析、Server/Worker 镜像构建通过且未重启现有容器；当前栈 Server `/health`、Worker `/ready` 均返回 200；此前前端检查及隔离 Milvus Server/Worker 健康/鉴权通过；新增 [RAG 部署与运维](rag-operations.md) | Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级或正式演练；活动栈未切换 Provider、文件上传/客服完整端到端、升级失败回退、正式备份策略和 Milvus 数据恢复未完成 |
+| Phase 11 集成、部署与文档 | 自动化完成、外部链路待验收 | 2026-12-01 | 空库初始化、隔离现有库 `009→019` 升级、`019` custom-format 备份恢复及故意 DDL 失败回滚通过；隔离 Phase 11 栈文件上传→Worker 构建→授权检索通过；全仓 Go 测试/vet、前端 check/build、默认/Milvus Compose 解析、Server/Worker 镜像、Server `/health`、Worker `/ready`、Server/Worker `/metrics` 通过；新增 [RAG 部署与运维](rag-operations.md) 和 [安全韧性验收](rag-security-resilience-verification.md) | 客服任务/Trace 组合链路本轮未继续写共享隔离库；Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级、正式备份/Milvus 恢复或真实账号发送验收 |
 
 ### 延后验证项
 

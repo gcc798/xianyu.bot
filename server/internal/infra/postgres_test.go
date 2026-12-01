@@ -32,7 +32,7 @@ func TestMigratePostgresInitializesEmptyDatabase(t *testing.T) {
 
 	var version int64
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611300018), version)
+	require.Equal(t, int64(202611300019), version)
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[
 		'agent_config', 'agent_events', 'agent_messages', 'agent_run_tools', 'agent_runs', 'agent_sessions', 'agent_models',
@@ -73,6 +73,12 @@ func TestMigratePostgresInitializesEmptyDatabase(t *testing.T) {
 		WHERE table_schema = 'public' AND table_name = 'rag_outbox' AND column_name = 'trace_context'
 	)`).Scan(&hasOutboxTraceContext).Error)
 	require.True(t, hasOutboxTraceContext)
+	var hasRetrievalTokenUsage bool
+	require.NoError(t, db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'rag_retrieval_runs' AND column_name = 'token_usage'
+	)`).Scan(&hasRetrievalTokenUsage).Error)
+	require.True(t, hasRetrievalTokenUsage)
 	var orderStatusCount int64
 	require.NoError(t, db.Raw(`SELECT count(*) FROM s_dict_detail d
 		JOIN s_dict s ON s.id = d.sys_dictionary_id
@@ -96,7 +102,7 @@ func TestMigratePostgresRenamesLegacyDomainTables(t *testing.T) {
 	require.Equal(t, int64(202611200009), version, "upgrade DSN must contain the legacy schema")
 	require.NoError(t, MigratePostgres(t.Context(), db))
 	require.NoError(t, db.Raw(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version).Error)
-	require.Equal(t, int64(202611300018), version)
+	require.Equal(t, int64(202611300019), version)
 
 	var renamedTableCount int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM unnest(ARRAY[
@@ -107,4 +113,10 @@ func TestMigratePostgresRenamesLegacyDomainTables(t *testing.T) {
 		'tg_resource_sources', 'tg_resource_tasks', 'tg_scan_history', 'tg_settings'
 	]) AS table_name WHERE to_regclass('public.' || table_name) IS NOT NULL`).Scan(&renamedTableCount).Error)
 	require.Equal(t, 23, renamedTableCount)
+	var hasRetrievalTokenUsage bool
+	require.NoError(t, db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'rag_retrieval_runs' AND column_name = 'token_usage'
+	)`).Scan(&hasRetrievalTokenUsage).Error)
+	require.True(t, hasRetrievalTokenUsage)
 }
