@@ -283,23 +283,29 @@ func verifyConcurrentTaskClaim(t *testing.T, store *RAGTaskStore, base rag.Creat
 // verifyConcurrentOutboxClaim 验证多个 Relay 使用 SKIP LOCKED 时不会领取重复事件。
 func verifyConcurrentOutboxClaim(t *testing.T, db *gorm.DB, store *RAGTaskStore, base rag.CreateBuildTaskRequest) {
 	t.Helper()
+	const (
+		eventCount = 128
+		relayCount = 8
+		batchSize  = eventCount / relayCount
+	)
 	require.NoError(t, db.Exec(`UPDATE rag_outbox SET status = 'published', lease_owner = NULL, lease_expires_at = NULL`).Error)
-	for index := range 6 {
+	for index := range eventCount {
 		request := base
 		request.DocumentVersionID = int64(300 + index)
-		request.IdempotencyKey = "multi-relay-" + uuid.NewString()
+		request.IdempotencyKey = "outbox-storm-" + uuid.NewString()
 		_, _, err := store.CreateBuildTask(t.Context(), request)
 		require.NoError(t, err)
 	}
 
 	start := make(chan struct{})
-	eventBatches := make(chan []rag.OutboxEvent, 2)
-	errors := make(chan error, 2)
+	eventBatches := make(chan []rag.OutboxEvent, relayCount)
+	errors := make(chan error, relayCount)
 	var relays sync.WaitGroup
-	for _, relayID := range []string{"relay-a", "relay-b"} {
+	for relayIndex := range relayCount {
+		relayID := "storm-relay-" + strconv.Itoa(relayIndex)
 		relays.Go(func() {
 			<-start
-			events, claimErr := store.ClaimOutbox(t.Context(), relayID, 3, time.Minute)
+			events, claimErr := store.ClaimOutbox(t.Context(), relayID, batchSize, time.Minute)
 			eventBatches <- events
 			errors <- claimErr
 		})
@@ -314,14 +320,14 @@ func verifyConcurrentOutboxClaim(t *testing.T, db *gorm.DB, store *RAGTaskStore,
 	}
 	claimed := map[int64]struct{}{}
 	for events := range eventBatches {
-		require.Len(t, events, 3)
+		require.Len(t, events, batchSize)
 		for _, event := range events {
 			_, duplicate := claimed[event.ID]
 			require.False(t, duplicate, "不同 Relay 不得领取同一 Outbox")
 			claimed[event.ID] = struct{}{}
 		}
 	}
-	require.Len(t, claimed, 6)
+	require.Len(t, claimed, eventCount)
 }
 
 func TestCustomerReplyTaskOutboxAndRabbitMQWorkerIntegration(t *testing.T) {

@@ -4,12 +4,12 @@
 
 | 项目 | 当前状态 |
 | --- | --- |
-| 当前开发阶段 | Phase 08：智能客服 Agent 与闲鱼业务集成（人工建议任务 Outbox/Worker 已实现，专用 Agent workflow 与发送闭环未完成） |
+| 当前开发阶段 | Phase 11：集成、迁移恢复与部署验收（Phase 03–10 可自动化实现已完成，外部/人工验收项保留） |
 | 已完成阶段 | Phase 01、Phase 02、Phase 03、Phase 04、Phase 05 |
 | 总体开发进度 | 5 / 11（45%）；Phase 06–11 尚未满足各自完整验收，不计为完成 |
-| 当前阻塞问题 | Phase 08 的专用客服 Agent Profile/工具白名单/Agentic workflow、端到端审批/发送事件关联未实现；真实账号和自动发送阈值需要授权及人工业务判断。Phase 09 无已核验业务 Qrels/公开集许可基线；Phase 10 指标告警、容量与恢复演练缺失；Phase 11 Milvus 知识全链路及正式升级回退未验收 |
-| 下一步开发任务 | 继续完成不依赖人工业务真值的 Phase 08–11 自动化能力；准备真实索引评估可运行材料、跨进程观测、安全/故障演练和部署验收。真实账号授权、Qrels 真值、正式恢复窗口只按实际可得条件核验 |
-| 最后更新时间 | 2026-11-30 |
+| 当前阻塞问题 | Phase 08 真实账号发送闭环和业务阈值需要授权/人工判断；Phase 09 无已核验业务 Qrels、许可明确公开集和价格版本；Phase 10 缺代表性生产负载/SLO 与正式恢复签字；Phase 11 仍需按迁移 `019` 重验升级恢复及文件/客服组合端到端 |
+| 下一步开发任务 | 完成 Phase 11 的迁移 `019`、失败回退、文件上传/客服组合链路、Compose/镜像/健康/指标和最终全仓验收；外部或人工项目只记录事实，不虚报通过 |
+| 最后更新时间 | 2026-12-01 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
 
@@ -636,9 +636,10 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 - [x] 暴露构建、客服任务、Outbox、检索、Agent/Tool、RabbitMQ、Provider 和 Go/process 资源的 Prometheus 指标，提供 Grafana Dashboard 与确定性故障告警规则；容量/SLO 阈值仍须真实压测后配置。
 - [x] 接入可选 OTLP/HTTP Trace 导出、HTTP traceparent、事务 Outbox 持久化 W3C Trace Context、Relay Producer Span、RabbitMQ task header 传播、Worker 构建/客服 Consumer Span，以及不含消息正文的客服建议消息/账号关联 Span；Agent/Event、Tool、审批及最终发送关联仍缺。
-- [ ] 完成凭据、日志、轨迹、Prompt、文档内容和错误消息的脱敏审计。
-- [ ] 完成提示注入、越权检索、恶意文档、超大文件、消息风暴和资源耗尽测试。
-- [ ] 完成备份恢复、死信处置、索引重建、Provider 故障、限流和容量压测。
+- [x] 完成凭据、参数化 SQL 日志、Trace/Outbox、检索审计、Prompt/业务记录边界和稳定错误分类的脱敏审计，记录数据库/备份仍属于敏感业务数据。
+- [x] 完成提示注入、owner/account/product 越权、恶意/超大文件、128 事件/8 Relay 并发风暴和 Provider/Agent 资源上限自动化测试。
+- [x] 在隔离组件完成 Outbox/Broker 恢复、死信、租约恢复、Embedding/Reranker/VectorStore/RustFS 故障、索引回滚/重建及 Provider 限流演练。
+- [ ] 使用代表性生产数据和目标硬件完成容量压测并确定 SLO/告警阈值；隔离并发回归不得冒充生产容量结论。
 
 **验收标准**：
 
@@ -649,7 +650,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 10 部分实现；独立检索轨迹/OTel、跨进程 Trace、聚合 Prometheus 指标、Dashboard 和确定性故障告警已实现；完整发送关联 Trace、安全/故障演练、容量基线及正式备份恢复仍未完成。
+- [ ] Phase 10 自动化安全与故障演练已完成并形成 [验收记录](rag-security-resilience-verification.md)；完整发送关联 Trace、真实容量/SLO、生产恢复签字仍因业务链路、代表性负载或维护授权缺失而未完成。
 
 ### Phase 11：集成测试、部署验证及开源文档完善
 
@@ -691,7 +692,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 07 管理前端与检索实验室 | 部分实现 | 2026-11-30 | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑与历史索引回滚调用、危险操作确认及检索运行 ID 展示已实现；`npm run check` 通过 | 尚无授权账号完成上传、绑定、解绑、构建、重试、回滚和检索浏览器端到端；逐阶段候选分数与实际 Token 用量未暴露，是否需要纳入正式验收须依阶段目标的数据可用性判断 |
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；只有有证据的生成答案可进入 `ready`，无证据答案清空并转人工；建议 API owner 隔离，工作台轮询后预填草稿；隔离 PostgreSQL/RabbitMQ 验证 Outbox Confirm 到消费者完成的真实组件闭环；实时库存/价格/订单/物流问题不走静态 RAG | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属；在线回答结果及脱敏检索审计持久化 Provider 实际返回的回答 Token，检索实验室可展示；隔离集成测试校验 10/8/18 输入/输出/总 Token | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；成本无价格版本，Judge 校准、Faithfulness、许可明确公开集和人工业务核验缺失 |
-| Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-12-01 | Retrieval Run 保存脱敏配置/证据/降级/耗时/回答 Token；OTLP/HTTP Trace、Outbox/RabbitMQ/Worker 跨进程传播已实现；Server/Worker `/metrics` 汇总任务、检索、Agent/Tool、Provider、队列及 Go/process 资源，附 Grafana Dashboard 和采集失败/未就绪/死信/无消费者告警 | 尚无完整 Agent/Event/Tool/审批/最终发送关联 Trace；真实负载 SLO/容量阈值、安全与消息风暴/Provider/RustFS 故障演练、正式恢复签字仍缺失 |
+| Phase 10 可观测性、安全与可靠性 | 自动化完成、外部验收待办 | 2026-12-01 | Retrieval Run 保存脱敏配置/证据/降级/耗时/回答 Token；OTLP/HTTP Trace、Outbox/RabbitMQ/Worker 跨进程传播已实现；Server/Worker `/metrics`、Dashboard 和确定性故障告警已验证；安全审计、恶意/超大文件、128 事件/8 Relay 风暴、死信、租约、Provider、VectorStore 与 RustFS 故障形成 [验收记录](rag-security-resilience-verification.md) | 尚无完整审批/最终发送关联 Trace；缺真实账号发送链路、代表性生产负载/SLO 和生产恢复窗口/签字，不以隔离结果冒充通过 |
 | Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库初始化升级至 `018`、隔离现有库 `009→018` 升级均通过；独立 PostgreSQL custom-format 逻辑备份恢复到空目标库后 Goose 版本仍为 `018` 且 4 张关键表存在；隔离 pgvector 与独立 Milvus Profile 的文本 Pipeline 构建/发布/授权检索均通过；本轮全仓 Go 测试/vet、默认/Milvus Compose 解析、Server/Worker 镜像构建通过且未重启现有容器；当前栈 Server `/health`、Worker `/ready` 均返回 200；此前前端检查及隔离 Milvus Server/Worker 健康/鉴权通过；新增 [RAG 部署与运维](rag-operations.md) | Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级或正式演练；活动栈未切换 Provider、文件上传/客服完整端到端、升级失败回退、正式备份策略和 Milvus 数据恢复未完成 |
 
 ### 延后验证项
@@ -705,8 +706,8 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 1. Phase 08 补客服专用 Profile/工具白名单/Agentic workflow 和审批/发送轨迹；未获得真实账号授权及人工阈值确认前保持禁止自动外发。
 2. Phase 09 准备 owner 名下数据库文档 ID 对齐的 Qrels，并由业务人员核验后运行评估；Judge 与公开数据基线单独标注来源和许可。
-3. Phase 10 补齐跨进程 Span 关联、指标/告警，并在隔离环境执行故障、压测和恢复演练；不以测试估值代替生产 SLO。
-4. Phase 11 验证 Milvus 活动 Provider、知识构建检索 E2E 和迁移恢复；保留真实账号及人工判断的待验状态。
+3. Phase 10 自动化观测、安全和故障演练已完成；只有取得代表性生产负载与维护窗口后才能补 SLO 和正式恢复签字。
+4. Phase 11 按迁移 `019` 重验升级/恢复，完成文件上传、客服任务/Trace、Compose/镜像/健康/指标与最终全仓验收；保留真实账号及人工判断的待验状态。
 
 ## 15. 决策与调整记录
 

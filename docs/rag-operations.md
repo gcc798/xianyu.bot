@@ -2,6 +2,8 @@
 
 本文记录当前 RAG 服务的部署边界和可执行运维流程。默认部署使用 PostgreSQL/pgvector；只有显式选择 Milvus 时才启动 Milvus Profile。知识元数据、权限、关键词召回和任务状态始终以 PostgreSQL 为准。
 
+可自动化的安全审计与隔离故障演练结果见 [RAG 安全与韧性验收记录](rag-security-resilience-verification.md)。
+
 ## 服务组成
 
 - `server` 提供登录保护的知识库管理和检索 API，不执行文档构建。

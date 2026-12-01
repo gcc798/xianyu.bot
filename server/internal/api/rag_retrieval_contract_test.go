@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +28,46 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestRAGFileUploadRejectsOversizedAndUnsupportedDocuments(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	api := NewRAGKnowledgeAPI(nil)
+
+	t.Run("oversized multipart body", func(t *testing.T) {
+		const boundary = "rag-upload-security-boundary"
+		prefix := fmt.Sprintf("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"oversized.pdf\"\r\nContent-Type: application/pdf\r\n\r\n", boundary)
+		body := io.MultiReader(strings.NewReader(prefix), bytes.NewReader(make([]byte, 27<<20)))
+		recorder := httptest.NewRecorder()
+		apiContext, _ := gin.CreateTestContext(recorder)
+		apiContext.Request = httptest.NewRequest(http.MethodPost, "/rag/documents/file", body)
+		apiContext.Request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+
+		api.CreateFileDocument(apiContext)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Contains(t, recorder.Body.String(), "超过 25 MiB 限制")
+	})
+
+	t.Run("unsupported extension", func(t *testing.T) {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("file", "payload.exe")
+		require.NoError(t, err)
+		_, err = part.Write([]byte("not an allowed knowledge document"))
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteField("knowledgeBaseId", "1"))
+		require.NoError(t, writer.Close())
+		recorder := httptest.NewRecorder()
+		apiContext, _ := gin.CreateTestContext(recorder)
+		apiContext.Request = httptest.NewRequest(http.MethodPost, "/rag/documents/file", &body)
+		apiContext.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		api.CreateFileDocument(apiContext)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Contains(t, recorder.Body.String(), "仅支持 PDF、Office")
+	})
+}
 
 func TestRAGRetrievalProfileCreationIsAdminOnlyAndImmutable(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:rag-profile-api?mode=memory&cache=shared"), &gorm.Config{})
