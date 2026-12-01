@@ -494,89 +494,17 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 			}
 			found++
 			_ = s.db.WithContext(ctx).Model(&task).Update("files_found", found).Error
-			key := fmt.Sprintf("telegram/%d/%d/%d-%d", task.OwnerID, task.ID, source.TelegramID, message.ID)
-			store, bucket, err := s.storage()
+			wasCompleted, failure, fatalStage, fatalCode, err := s.deliverTelegramFile(ctx, task, source, message, externalID, uploadCached, registry)
 			if err != nil {
-				fail("对象存储准备", "object_store_unavailable", err)
+				fail(fatalStage, fatalCode, err)
 				return
 			}
-			if err := ensureResourceBucket(ctx, store, bucket); err != nil {
-				fail("对象存储准备", "object_store_bucket_failed", err)
-				return
-			}
-			uploadURL, err := store.PresignedPutObject(ctx, bucket, key, resourceDeliveryTTL)
-			if err != nil {
-				recordFailure(telegramTaskFailureFromError("上传地址生成", source.ID, "object_store_presign_failed", err))
+			if failure != nil {
+				recordFailure(*failure)
 				continue
 			}
-			uploadContext, cancel := context.WithTimeout(ctx, time.Duration(uploadCached.Server.TaskTimeoutSeconds)*time.Second)
-			uploadStarted := time.Now()
-			uploadArguments := telegramPeerArguments(source)
-			uploadArguments["telegram_id"], uploadArguments["message_id"] = float64(source.TelegramID), float64(message.ID)
-			uploadArguments["upload_url"], uploadArguments["task_id"] = uploadURL.String(), task.ID
-			uploadResult, uploadErr := registry.CallMCPTool(uploadContext, task.OwnerID, uploadCached.Server.Code, mcp.CallToolRequest{Params: mcp.CallToolParams{
-				Name: uploadCached.Remote.Name, Arguments: uploadArguments,
-			}})
-			uploadDuration := time.Since(uploadStarted).Milliseconds()
-			cancel()
-			if uploadErr != nil {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				failure := telegramTaskFailureFromError("文件交付", source.ID, "mcp_call_failed", uploadErr)
-				failure.DurationMS = uploadDuration
-				recordFailure(failure)
-				continue
-			}
-			if uploadResult == nil || uploadResult.IsError {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(uploadResult), "文件交付", source.ID)
-				if !ok {
-					failure = telegramTaskFailureFromError("文件交付", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 文件交付失败"))
-				}
-				failure.DurationMS = uploadDuration
-				recordFailure(failure)
-				continue
-			}
-			encoded, err := json.Marshal(mcpToolResultValue(uploadResult))
-			if err != nil {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				recordFailure(telegramTaskFailureFromError("文件交付", source.ID, "mcp_invalid_response", err))
-				continue
-			}
-			var uploaded struct {
-				Status string `json:"status"`
-				Data   struct {
-					Name     string `json:"name"`
-					Size     int64  `json:"size"`
-					MIMEType string `json:"mime_type"`
-					SHA256   string `json:"sha256"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(encoded, &uploaded); err != nil {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				recordFailure(telegramTaskFailureFromError("文件交付", source.ID, "mcp_invalid_response", err))
-				continue
-			}
-			if uploaded.Status != "success" {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(uploadResult), "文件交付", source.ID)
-				if !ok {
-					failure = telegramTaskFailureFromError("文件交付", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 未能交付文件"))
-				}
-				failure.DurationMS = uploadDuration
-				recordFailure(failure)
-				continue
-			}
-			_, err = s.RegisterTelegramResource(ctx, xyRequest.RegisterTelegramResource{
-				OwnerID: task.OwnerID, Name: uploaded.Data.Name, Size: uploaded.Data.Size,
-				MIMEType: uploaded.Data.MIMEType, SHA256: uploaded.Data.SHA256, ObjectKey: key,
-				SourceName: source.Name, SourceReference: fmt.Sprintf("telegram://%d/%d", source.TelegramID, message.ID),
-				ExternalID: externalID,
-			})
-			if err == nil {
+			if wasCompleted {
 				completed++
-			} else {
-				_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
-				recordFailure(telegramTaskFailureFromError("资源登记", source.ID, "resource_register_failed", err))
 			}
 			_ = s.db.WithContext(ctx).Model(&task).Updates(map[string]any{"files_found": found, "files_completed": completed}).Error
 		}
@@ -602,6 +530,99 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 		Updates(&task).Error; err != nil {
 		zap.L().Error("保存 Telegram 任务结果失败", zap.Uint("task_id", task.ID), zap.Error(err))
 	}
+}
+
+// deliverTelegramFile 生成临时上传地址、调用 Telegram MCP 并登记资源；交付失败时清理临时对象。
+func (s *ResourceCatalog) deliverTelegramFile(
+	ctx context.Context,
+	task model.TelegramResourceTask,
+	source model.TelegramDialog,
+	message telegramMessageResult,
+	externalID string,
+	uploadCached mcpCatalogTool,
+	registry *MCPRegistry,
+) (bool, *model.TelegramTaskFailure, string, string, error) {
+	key := fmt.Sprintf("telegram/%d/%d/%d-%d", task.OwnerID, task.ID, source.TelegramID, message.ID)
+	store, bucket, err := s.storage()
+	if err != nil {
+		return false, nil, "对象存储准备", "object_store_unavailable", err
+	}
+	if err := ensureResourceBucket(ctx, store, bucket); err != nil {
+		return false, nil, "对象存储准备", "object_store_bucket_failed", err
+	}
+	uploadURL, err := store.PresignedPutObject(ctx, bucket, key, resourceDeliveryTTL)
+	if err != nil {
+		failure := telegramTaskFailureFromError("上传地址生成", source.ID, "object_store_presign_failed", err)
+		return false, &failure, "", "", nil
+	}
+
+	uploadContext, cancel := context.WithTimeout(ctx, time.Duration(uploadCached.Server.TaskTimeoutSeconds)*time.Second)
+	uploadStarted := time.Now()
+	uploadArguments := telegramPeerArguments(source)
+	uploadArguments["telegram_id"], uploadArguments["message_id"] = float64(source.TelegramID), float64(message.ID)
+	uploadArguments["upload_url"], uploadArguments["task_id"] = uploadURL.String(), task.ID
+	uploadResult, uploadErr := registry.CallMCPTool(uploadContext, task.OwnerID, uploadCached.Server.Code, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name: uploadCached.Remote.Name, Arguments: uploadArguments,
+	}})
+	uploadDuration := time.Since(uploadStarted).Milliseconds()
+	cancel()
+	cleanup := func() {
+		_ = store.RemoveObject(context.WithoutCancel(ctx), bucket, key, minio.RemoveObjectOptions{})
+	}
+	if uploadErr != nil {
+		cleanup()
+		failure := telegramTaskFailureFromError("文件交付", source.ID, "mcp_call_failed", uploadErr)
+		failure.DurationMS = uploadDuration
+		return false, &failure, "", "", nil
+	}
+	if uploadResult == nil || uploadResult.IsError {
+		cleanup()
+		failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(uploadResult), "文件交付", source.ID)
+		if !ok {
+			failure = telegramTaskFailureFromError("文件交付", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 文件交付失败"))
+		}
+		failure.DurationMS = uploadDuration
+		return false, &failure, "", "", nil
+	}
+	var uploaded struct {
+		Status string `json:"status"`
+		Data   struct {
+			Name     string `json:"name"`
+			Size     int64  `json:"size"`
+			MIMEType string `json:"mime_type"`
+			SHA256   string `json:"sha256"`
+		} `json:"data"`
+	}
+	encoded, err := json.Marshal(mcpToolResultValue(uploadResult))
+	if err == nil {
+		err = json.Unmarshal(encoded, &uploaded)
+	}
+	if err != nil {
+		cleanup()
+		failure := telegramTaskFailureFromError("文件交付", source.ID, "mcp_invalid_response", err)
+		return false, &failure, "", "", nil
+	}
+	if uploaded.Status != "success" {
+		cleanup()
+		failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(uploadResult), "文件交付", source.ID)
+		if !ok {
+			failure = telegramTaskFailureFromError("文件交付", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 未能交付文件"))
+		}
+		failure.DurationMS = uploadDuration
+		return false, &failure, "", "", nil
+	}
+	_, err = s.RegisterTelegramResource(ctx, xyRequest.RegisterTelegramResource{
+		OwnerID: task.OwnerID, Name: uploaded.Data.Name, Size: uploaded.Data.Size,
+		MIMEType: uploaded.Data.MIMEType, SHA256: uploaded.Data.SHA256, ObjectKey: key,
+		SourceName: source.Name, SourceReference: fmt.Sprintf("telegram://%d/%d", source.TelegramID, message.ID),
+		ExternalID: externalID,
+	})
+	if err != nil {
+		cleanup()
+		failure := telegramTaskFailureFromError("资源登记", source.ID, "resource_register_failed", err)
+		return false, &failure, "", "", nil
+	}
+	return true, nil, "", "", nil
 }
 
 func telegramPeerArguments(source model.TelegramDialog) map[string]any {

@@ -1,4 +1,3 @@
-// Package store 负责 RAG 知识库、索引版本和任务数据的持久化操作。
 package store
 
 import (

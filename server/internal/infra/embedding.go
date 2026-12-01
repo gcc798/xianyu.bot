@@ -1,4 +1,3 @@
-// Package infra 实现数据库、向量存储、文件存储和模型客户端等基础设施适配。
 package infra
 
 import (

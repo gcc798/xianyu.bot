@@ -1,4 +1,3 @@
-// Package service 实现账号、商品、订单及闲鱼运营相关业务。
 package service
 
 import (
