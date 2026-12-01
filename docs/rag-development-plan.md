@@ -612,7 +612,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 - [ ] 选择许可清晰的公开检索数据集完成通用基线；EcomRetrieval 仅在许可明确后作为候选。
 - [x] 实现并测试 Recall@K、Precision@K、MRR、NDCG；Faithfulness 和工程指标聚合仍缺。
 - [x] 实现真实索引检索实验运行器，比较固定版本 Retrieval Profile；其他 Embedding、Chunking、Retriever、Reranker、VectorStore 组合仍需完善。
-- [x] 支持固定数据/配置复跑、指标对比和 JSON 报告导出；报告含逐查询、P50/P95 检索时延及 Profile 检索阶段 QPS，不包含尚未采集的 Token/成本。
+- [x] 支持固定数据/配置复跑、指标对比和 JSON 报告导出；离线排名报告含逐查询、P50/P95 检索时延及 Profile 检索阶段 QPS。在线回答 API、脱敏运行审计和实验室另记录回答模型实际返回的输入/输出/总 Token；无 Provider 用量时留空，不估算；成本需要经维护的模型价格版本，目前未计算。
 - [ ] 建立 LLM Judge 版本记录与人工校准流程。
 
 **验收标准**：
@@ -624,7 +624,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 09 完成；真实索引 Profile 运行器、语料数据库 ID/owner 预检及检索时延/QPS 已实现；Judge 校准、许可明确公开集基线、Token/成本指标和人工核验业务 Qrels 未完成，本次未执行真实索引评估。
+- [ ] Phase 09 部分实现；真实索引 Profile 运行器、语料数据库 ID/owner 预检、检索时延/QPS 和在线回答实际 Token 观测已实现；纯检索排名不生成回答，故不包含回答 Token；成本、Judge 校准、许可明确公开集基线和人工核验业务 Qrels 未完成，本次未执行真实索引评估。
 
 ### Phase 10：可观测性、安全性及可靠性完善
 
@@ -690,7 +690,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 06 Advanced RAG | 实现完成、效果验收待数据 | 2026-11-30 | 固定 Profile、Rewrite、RRF、多查询、Parent-Child、可选 Reranker 和失败降级已实现；`rag_retrieval_profiles` 迁移保存不可变配置快照，API 可列举/追加；隔离 PostgreSQL/pgvector Pipeline 集成测试验证 Reranker 请求超时后证据/回答继续成功并记录 `reranker_unavailable` | 缺经人工核验的业务 Qrels 消融结果；不据合成或未核验数据证明策略收益，也不确定最终默认值 |
 | Phase 07 管理前端与检索实验室 | 部分实现 | 2026-11-30 | 页面、API DTO、Profile/TopK/Token 参数、策略对比、商品解绑与历史索引回滚调用、危险操作确认及检索运行 ID 展示已实现；`npm run check` 通过 | 尚无授权账号完成上传、绑定、解绑、构建、重试、回滚和检索浏览器端到端；逐阶段候选分数与实际 Token 用量未暴露，是否需要纳入正式验收须依阶段目标的数据可用性判断 |
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；只有有证据的生成答案可进入 `ready`，无证据答案清空并转人工；建议 API owner 隔离，工作台轮询后预填草稿；隔离 PostgreSQL/RabbitMQ 验证 Outbox Confirm 到消费者完成的真实组件闭环；实时库存/价格/订单/物流问题不走静态 RAG | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
-| Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属，Go 全仓测试/vet 通过 | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；Judge 校准、Faithfulness、Token/成本指标、许可明确公开集和人工业务核验缺失 |
+| Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属；在线回答结果及脱敏检索审计持久化 Provider 实际返回的回答 Token，检索实验室可展示；隔离集成测试校验 10/8/18 输入/输出/总 Token | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；成本无价格版本，Judge 校准、Faithfulness、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 部分实现 | 2026-11-30 | Retrieval Run 保存脱敏索引/Profile/证据/降级/耗时；OTLP/HTTP Trace 初始化、HTTP traceparent、Outbox W3C context 持久化与 Relay Producer Span、RabbitMQ Header 传播、Worker 构建/客服 Consumer Span 已实现；Trace Context round-trip 回归、全仓 Go 测试/vet 通过 | 尚无完整 Agent/Event/Tool/审批/最终发送关联 Trace、指标 Dashboard/告警、基于真实负载的 SLO/容量基线、死信/Provider/消息风暴演练；备份恢复仅做隔离 PostgreSQL 逻辑恢复 |
 | Phase 11 集成、部署与文档 | 部分实现 | 2026-11-30 | 空库初始化升级至 `018`、隔离现有库 `009→018` 升级均通过；独立 PostgreSQL custom-format 逻辑备份恢复到空目标库后 Goose 版本仍为 `018` 且 4 张关键表存在；隔离 pgvector 与独立 Milvus Profile 的文本 Pipeline 构建/发布/授权检索均通过；本轮全仓 Go 测试/vet、默认/Milvus Compose 解析、Server/Worker 镜像构建通过且未重启现有容器；当前栈 Server `/health`、Worker `/ready` 均返回 200；此前前端检查及隔离 Milvus Server/Worker 健康/鉴权通过；新增 [RAG 部署与运维](rag-operations.md) | Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级或正式演练；活动栈未切换 Provider、文件上传/客服完整端到端、升级失败回退、正式备份策略和 Milvus 数据恢复未完成 |
 

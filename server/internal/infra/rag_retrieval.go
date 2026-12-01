@@ -58,7 +58,15 @@ type RAGRetrievalResult struct {
 	Degradations     []string         `json:"degradations"`
 	EmbeddingModel   string           `json:"embeddingModel"`
 	RerankerModel    string           `json:"rerankerModel,omitempty"`
+	TokenUsage       *RAGTokenUsage   `json:"tokenUsage,omitempty"`
 	TimingsMS        map[string]int64 `json:"timingsMs"` // TimingsMS 记录主要检索与生成阶段耗时毫秒。
+}
+
+// RAGTokenUsage 保存回答模型响应中实际返回的 Token 计数。
+type RAGTokenUsage struct {
+	PromptTokens     int `json:"promptTokens"`     // PromptTokens 是输入 Token 数。
+	CompletionTokens int `json:"completionTokens"` // CompletionTokens 是输出 Token 数。
+	TotalTokens      int `json:"totalTokens"`      // TotalTokens 是服务商报告的总 Token 数。
 }
 
 type ragKeywordHit struct {
@@ -131,7 +139,7 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 	}
 	answerStarted := time.Now()
 	answerCtx, span := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.answer_generation")
-	answer, modelName, answerErr := s.generateAnswer(answerCtx, request.Query, result.Evidence)
+	answer, modelName, tokenUsage, answerErr := s.generateAnswer(answerCtx, request.Query, result.Evidence)
 	if answerErr != nil {
 		span.RecordError(answerErr)
 		span.SetStatus(codes.Error, "answer generation unavailable")
@@ -142,7 +150,7 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 		result.AnswerStatus = "unavailable"
 		return result, nil
 	}
-	result.AnswerStatus, result.Answer, result.AnswerModel = "generated", answer, modelName
+	result.AnswerStatus, result.Answer, result.AnswerModel, result.TokenUsage = "generated", answer, modelName, tokenUsage
 	return result, nil
 }
 
@@ -345,6 +353,13 @@ func (s *RAGRetrievalService) recordRetrievalRun(
 	if err != nil {
 		return fmt.Errorf("序列化阶段耗时: %w", err)
 	}
+	tokenUsage := []byte(`{}`)
+	if result.TokenUsage != nil {
+		tokenUsage, err = json.Marshal(result.TokenUsage)
+		if err != nil {
+			return fmt.Errorf("序列化回答 Token 用量: %w", err)
+		}
+	}
 	status := result.Status
 	if searchErr != nil {
 		status = "failed"
@@ -356,7 +371,7 @@ func (s *RAGRetrievalService) recordRetrievalRun(
 		"profile_version": result.ProfileVersion, "embedding_model": result.EmbeddingModel,
 		"reranker_model": result.RerankerModel, "index_version_ids": string(indexVersionIDs),
 		"evidence_ids": string(evidenceJSON), "degradations": string(degradations),
-		"timings_ms": string(timings),
+		"timings_ms": string(timings), "token_usage": string(tokenUsage),
 	}).Error
 }
 
@@ -512,17 +527,17 @@ func (s *RAGRetrievalService) expandParentChunks(ctx context.Context, candidates
 	return result, nil
 }
 
-func (s *RAGRetrievalService) generateAnswer(ctx context.Context, query string, evidence []rag.Evidence) (string, string, error) {
+func (s *RAGRetrievalService) generateAnswer(ctx context.Context, query string, evidence []rag.Evidence) (string, string, *RAGTokenUsage, error) {
 	var models []model.AIModel
 	if err := s.db.WithContext(ctx).Where("enabled = ? AND api_key <> ''", true).Order("priority ASC, id ASC").Find(&models).Error; err != nil {
-		return "", "", fmt.Errorf("查询可用回答模型: %w", err)
+		return "", "", nil, fmt.Errorf("查询可用回答模型: %w", err)
 	}
 	if len(models) == 0 {
-		return "", "", errors.New("没有配置可用的回答模型")
+		return "", "", nil, errors.New("没有配置可用的回答模型")
 	}
 	encodedEvidence, err := json.Marshal(evidence)
 	if err != nil {
-		return "", "", fmt.Errorf("编码检索证据: %w", err)
+		return "", "", nil, fmt.Errorf("编码检索证据: %w", err)
 	}
 	var failures []error
 	for _, configured := range models {
@@ -555,9 +570,16 @@ func (s *RAGRetrievalService) generateAnswer(ctx context.Context, query string, 
 			failures = append(failures, fmt.Errorf("模型 %s 返回空回答", configured.Name))
 			continue
 		}
-		return answer, configured.Model, nil
+		var tokenUsage *RAGTokenUsage
+		if response.ResponseMeta != nil && response.ResponseMeta.Usage != nil {
+			usage := response.ResponseMeta.Usage
+			tokenUsage = &RAGTokenUsage{
+				PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
+			}
+		}
+		return answer, configured.Model, tokenUsage, nil
 	}
-	return "", "", errors.Join(failures...)
+	return "", "", nil, errors.Join(failures...)
 }
 
 func (s *RAGRetrievalService) keywordSearch(ctx context.Context, request RAGRetrievalRequest, versionIDs []string) ([]rag.SearchHit, error) {

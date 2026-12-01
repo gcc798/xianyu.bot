@@ -890,6 +890,13 @@ export function Component() {
                                 @{searchResult.profileVersion} · 索引版本：
                                 {searchResult.indexVersionIds.join(", ") || "无"}
                               </Typography.Text>
+                              {searchResult.tokenUsage && (
+                                <Typography.Paragraph type="secondary" style={{ margin: "6px 0" }}>
+                                  回答 Token：输入 {searchResult.tokenUsage.promptTokens} · 输出{" "}
+                                  {searchResult.tokenUsage.completionTokens} · 合计{" "}
+                                  {searchResult.tokenUsage.totalTokens}
+                                </Typography.Paragraph>
+                              )}
                               {searchResult.degradations.length > 0 && (
                                 <Alert
                                   style={{ marginTop: 12 }}
@@ -950,6 +957,16 @@ export function Component() {
                                       .map(([stage, time]) => `${stage} ${time}ms`)
                                       .join(" · ")}
                                   </Typography.Paragraph>
+                                  {result.tokenUsage && (
+                                    <Typography.Paragraph
+                                      type="secondary"
+                                      style={{ margin: "6px 0" }}
+                                    >
+                                      回答 Token {result.tokenUsage.totalTokens}（输入{" "}
+                                      {result.tokenUsage.promptTokens} / 输出{" "}
+                                      {result.tokenUsage.completionTokens}）
+                                    </Typography.Paragraph>
+                                  )}
                                   {result.degradations.length > 0 && (
                                     <Tag color="warning">{result.degradations.join(", ")}</Tag>
                                   )}

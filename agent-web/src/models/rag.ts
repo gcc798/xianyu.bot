@@ -75,6 +75,11 @@ export type RAGSearchResult = {
   degradations: string[];
   embeddingModel?: string;
   rerankerModel?: string;
+  tokenUsage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
   timingsMs: Record<string, number>;
 };
 

@@ -31,7 +31,7 @@ docker compose --profile milvus ps
 curl --fail http://127.0.0.1:18889/ready
 ```
 
-空数据库由 PostgreSQL 镜像初始化脚本建立基线；服务启动时通过 Goose 执行增量迁移，客服建议任务表由 `202611300017_customer_reply_tasks.sql` 创建，Outbox Trace Context 由 `202611300018_rag_outbox_trace_context.sql` 增加。`trace_context` 仅允许保存 W3C traceparent/tracestate 元数据。已有数据库只允许由服务执行 Goose 升级，不要重放 `init.sql`，也不要用 GORM AutoMigrate 改写运行库。
+空数据库由 PostgreSQL 镜像初始化脚本建立基线；服务启动时通过 Goose 执行增量迁移，客服建议任务表由 `202611300017_customer_reply_tasks.sql` 创建，Outbox Trace Context 由 `202611300018_rag_outbox_trace_context.sql` 增加，`202611300019_rag_retrieval_token_usage.sql` 为脱敏检索运行记录增加回答 Token 用量。`trace_context` 仅允许保存 W3C traceparent/tracestate 元数据。已有数据库只允许由服务执行 Goose 升级，不要重放 `init.sql`，也不要用 GORM AutoMigrate 改写运行库。
 
 ## 备份与恢复
 
