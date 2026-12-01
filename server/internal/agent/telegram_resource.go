@@ -136,15 +136,26 @@ var telegramSecretPattern = regexp.MustCompile(`(?i)\b(api[_-]?hash|api[_-]?key|
 
 // SyncTelegramSources 从 Telegram MCP 同步来源目录。
 func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.TelegramDialog, error) {
-	// 1：按 MCP 分页读取完整来源目录，避免只同步首页会话。
 	registry := s.telegramRegistry()
 	cached, exists := registry.catalogTool("telegram__dialog_list")
 	if !exists {
 		return nil, errors.New("Telegram MCP 未提供 dialog_list")
 	}
+	// 1：先完整读取分页目录，再同步到本地；避免远程 I/O 持有数据库事务。
+	dialogs, err := fetchTelegramSourceDialogs(ctx, registry, cached)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.persistTelegramSourceDialogs(ctx, dialogs); err != nil {
+		return nil, err
+	}
+	return s.ListTelegramSources(ctx)
+}
+
+// fetchTelegramSourceDialogs 按 MCP 分页读取来源目录，直到总量满足或服务端返回空页。
+func fetchTelegramSourceDialogs(ctx context.Context, registry *MCPRegistry, cached mcpCatalogTool) ([]telegramDialogResult, error) {
 	var response struct {
-		Status string `json:"status"`
-		Data   struct {
+		Data struct {
 			Dialogs []telegramDialogResult `json:"dialogs"`
 			Total   int                    `json:"total"`
 		} `json:"data"`
@@ -155,12 +166,12 @@ func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.Tele
 			Name: cached.Remote.Name, Arguments: map[string]any{"page": page, "page_size": 100, "kind": ""},
 		}})
 		cancel()
-		if callErr != nil || result.IsError {
+		if callErr != nil || result == nil || result.IsError {
 			return nil, errors.New("Telegram 来源列表读取失败")
 		}
 		payload, marshalErr := json.Marshal(mcpToolResultValue(result))
 		if marshalErr != nil {
-			return nil, marshalErr
+			return nil, fmt.Errorf("编码 Telegram 来源响应: %w", marshalErr)
 		}
 		var pageResult struct {
 			Status string `json:"status"`
@@ -178,9 +189,13 @@ func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.Tele
 			break
 		}
 	}
+	return response.Data.Dialogs, nil
+}
+
+// persistTelegramSourceDialogs 将有效来源映射为本地记录，并按 Telegram ID 幂等更新。
+func (s *ResourceCatalog) persistTelegramSourceDialogs(ctx context.Context, dialogs []telegramDialogResult) error {
 	now := time.Now()
-	// 2：过滤不完整条目并按 Telegram ID 幂等更新本地目录。
-	for _, item := range response.Data.Dialogs {
+	for _, item := range dialogs {
 		if item.ID == 0 || strings.TrimSpace(item.Name) == "" {
 			continue
 		}
@@ -201,10 +216,10 @@ func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.Tele
 				"last_message_at", "last_read_message_id", "status", "is_creator", "updated_at",
 			}),
 		}).Create(&source).Error; err != nil {
-			return nil, fmt.Errorf("保存 Telegram 来源: %w", err)
+			return fmt.Errorf("保存 Telegram 来源: %w", err)
 		}
 	}
-	return s.ListTelegramSources(ctx)
+	return nil
 }
 
 // CreateTelegramTask 校验权限范围并创建 Telegram 批量采集任务。
@@ -426,51 +441,12 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 		if found >= task.MaxDownloads || telegramTaskCancelled(ctx, s.db, task.ID) {
 			break
 		}
-		searchContext, cancelSearch := context.WithTimeout(ctx, time.Duration(searchCached.Server.TaskTimeoutSeconds)*time.Second)
-		searchStarted := time.Now()
-		searchArguments := telegramPeerArguments(source)
-		searchArguments["dialog_id"] = float64(source.TelegramID)
-		searchArguments["query"], searchArguments["limit"], searchArguments["task_id"] = task.Keyword, 100, task.ID
-		result, err := registry.CallMCPTool(searchContext, task.OwnerID, searchCached.Server.Code, mcp.CallToolRequest{Params: mcp.CallToolParams{
-			Name: searchCached.Remote.Name, Arguments: searchArguments,
-		}})
-		searchDuration := time.Since(searchStarted).Milliseconds()
-		cancelSearch()
-		if err != nil {
-			failure := telegramTaskFailureFromError("消息检索", source.ID, "mcp_call_failed", err)
-			failure.DurationMS = searchDuration
-			recordFailure(failure)
+		messages, failure := searchTelegramSourceMessages(ctx, task, source, searchCached, registry)
+		if failure != nil {
+			recordFailure(*failure)
 			continue
 		}
-		if result == nil || result.IsError {
-			failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(result), "消息检索", source.ID)
-			if !ok {
-				failure = telegramTaskFailureFromError("消息检索", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 消息检索失败"))
-			}
-			failure.DurationMS = searchDuration
-			recordFailure(failure)
-			continue
-		}
-		payload, err := json.Marshal(mcpToolResultValue(result))
-		if err != nil {
-			recordFailure(telegramTaskFailureFromError("消息检索", source.ID, "mcp_invalid_response", err))
-			continue
-		}
-		var messages telegramMessagesResult
-		if err := json.Unmarshal(payload, &messages); err != nil {
-			recordFailure(telegramTaskFailureFromError("消息检索", source.ID, "mcp_invalid_response", err))
-			continue
-		}
-		if messages.Status != "success" {
-			failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(result), "消息检索", source.ID)
-			if !ok {
-				failure = telegramTaskFailureFromError("消息检索", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 未能完成消息检索"))
-			}
-			failure.DurationMS = searchDuration
-			recordFailure(failure)
-			continue
-		}
-		for _, message := range messages.Data.Messages {
+		for _, message := range messages {
 			if found >= task.MaxDownloads || telegramTaskCancelled(ctx, s.db, task.ID) {
 				break
 			}
@@ -530,6 +506,58 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 		Updates(&task).Error; err != nil {
 		zap.L().Error("保存 Telegram 任务结果失败", zap.Uint("task_id", task.ID), zap.Error(err))
 	}
+}
+
+// searchTelegramSourceMessages 调用来源的消息检索工具并验证响应；失败返回可记录的来源级错误。
+func searchTelegramSourceMessages(
+	ctx context.Context,
+	task model.TelegramResourceTask,
+	source model.TelegramDialog,
+	searchCached mcpCatalogTool,
+	registry *MCPRegistry,
+) ([]telegramMessageResult, *model.TelegramTaskFailure) {
+	searchContext, cancel := context.WithTimeout(ctx, time.Duration(searchCached.Server.TaskTimeoutSeconds)*time.Second)
+	searchStarted := time.Now()
+	searchArguments := telegramPeerArguments(source)
+	searchArguments["dialog_id"] = float64(source.TelegramID)
+	searchArguments["query"], searchArguments["limit"], searchArguments["task_id"] = task.Keyword, 100, task.ID
+	result, err := registry.CallMCPTool(searchContext, task.OwnerID, searchCached.Server.Code, mcp.CallToolRequest{Params: mcp.CallToolParams{
+		Name: searchCached.Remote.Name, Arguments: searchArguments,
+	}})
+	searchDuration := time.Since(searchStarted).Milliseconds()
+	cancel()
+	if err != nil {
+		failure := telegramTaskFailureFromError("消息检索", source.ID, "mcp_call_failed", err)
+		failure.DurationMS = searchDuration
+		return nil, &failure
+	}
+	if result == nil || result.IsError {
+		failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(result), "消息检索", source.ID)
+		if !ok {
+			failure = telegramTaskFailureFromError("消息检索", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 消息检索失败"))
+		}
+		failure.DurationMS = searchDuration
+		return nil, &failure
+	}
+	payload, err := json.Marshal(mcpToolResultValue(result))
+	if err != nil {
+		failure := telegramTaskFailureFromError("消息检索", source.ID, "mcp_invalid_response", err)
+		return nil, &failure
+	}
+	var messages telegramMessagesResult
+	if err := json.Unmarshal(payload, &messages); err != nil {
+		failure := telegramTaskFailureFromError("消息检索", source.ID, "mcp_invalid_response", err)
+		return nil, &failure
+	}
+	if messages.Status != "success" {
+		failure, ok := telegramTaskFailureFromTool(mcpToolResultValue(result), "消息检索", source.ID)
+		if !ok {
+			failure = telegramTaskFailureFromError("消息检索", source.ID, "mcp_tool_failed", errors.New("Telegram MCP 未能完成消息检索"))
+		}
+		failure.DurationMS = searchDuration
+		return nil, &failure
+	}
+	return messages.Data.Messages, nil
 }
 
 // deliverTelegramFile 生成临时上传地址、调用 Telegram MCP 并登记资源；交付失败时清理临时对象。

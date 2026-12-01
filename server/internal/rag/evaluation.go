@@ -166,15 +166,9 @@ func EvaluateRetrieval(qrels []RelevanceJudgment, rankings map[string][]RankedDo
 	if k <= 0 {
 		return RetrievalMetrics{}, errors.New("评估 K 必须大于零")
 	}
-	relevanceByQuery := make(map[string]map[string]int)
-	for _, qrel := range qrels {
-		if qrel.Relevance <= 0 || strings.TrimSpace(qrel.QueryID) == "" || strings.TrimSpace(qrel.DocumentID) == "" {
-			return RetrievalMetrics{}, errors.New("Qrel 必须包含查询、文档和正相关分值")
-		}
-		if relevanceByQuery[qrel.QueryID] == nil {
-			relevanceByQuery[qrel.QueryID] = make(map[string]int)
-		}
-		relevanceByQuery[qrel.QueryID][qrel.DocumentID] = max(relevanceByQuery[qrel.QueryID][qrel.DocumentID], qrel.Relevance)
+	relevanceByQuery, err := groupRelevantDocuments(qrels)
+	if err != nil {
+		return RetrievalMetrics{}, err
 	}
 	if len(relevanceByQuery) == 0 {
 		return RetrievalMetrics{}, errors.New("没有可评估的正相关标注")
@@ -182,49 +176,11 @@ func EvaluateRetrieval(qrels []RelevanceJudgment, rankings map[string][]RankedDo
 
 	metrics := RetrievalMetrics{K: k, QueryCount: len(relevanceByQuery)}
 	for queryID, relevant := range relevanceByQuery {
-		ranking := rankings[queryID]
-		seen := make(map[string]struct{}, min(k, len(ranking)))
-		hits := 0
-		reciprocalRank := 0.0
-		dcg := 0.0
-		rank := 0
-		for _, candidate := range ranking {
-			if rank == k {
-				break
-			}
-			if _, duplicate := seen[candidate.DocumentID]; duplicate {
-				continue
-			}
-			seen[candidate.DocumentID] = struct{}{}
-			rank++
-			relevance := relevant[candidate.DocumentID]
-			if relevance <= 0 {
-				continue
-			}
-			hits++
-			if reciprocalRank == 0 {
-				reciprocalRank = 1 / float64(rank)
-			}
-			dcg += discountedGain(relevance, rank)
-		}
-
-		idealRelevance := make([]int, 0, len(relevant))
-		for _, relevance := range relevant {
-			idealRelevance = append(idealRelevance, relevance)
-		}
-		slices.Sort(idealRelevance)
-		slices.Reverse(idealRelevance)
-		idcg := 0.0
-		for index, relevance := range idealRelevance[:min(k, len(idealRelevance))] {
-			idcg += discountedGain(relevance, index+1)
-		}
-
-		metrics.Recall += float64(hits) / float64(len(relevant))
-		metrics.Precision += float64(hits) / float64(k)
-		metrics.MRR += reciprocalRank
-		if idcg > 0 {
-			metrics.NDCG += dcg / idcg
-		}
+		queryMetrics := evaluateRankedQuery(relevant, rankings[queryID], k)
+		metrics.Recall += queryMetrics.Recall
+		metrics.Precision += queryMetrics.Precision
+		metrics.MRR += queryMetrics.MRR
+		metrics.NDCG += queryMetrics.NDCG
 	}
 
 	queryCount := float64(metrics.QueryCount)
@@ -233,6 +189,69 @@ func EvaluateRetrieval(qrels []RelevanceJudgment, rankings map[string][]RankedDo
 	metrics.MRR /= queryCount
 	metrics.NDCG /= queryCount
 	return metrics, nil
+}
+
+// groupRelevantDocuments 校验并按查询聚合 Qrel；同一查询文档重复标注取最高相关性。
+func groupRelevantDocuments(qrels []RelevanceJudgment) (map[string]map[string]int, error) {
+	relevanceByQuery := make(map[string]map[string]int)
+	for _, qrel := range qrels {
+		if qrel.Relevance <= 0 || strings.TrimSpace(qrel.QueryID) == "" || strings.TrimSpace(qrel.DocumentID) == "" {
+			return nil, errors.New("Qrel 必须包含查询、文档和正相关分值")
+		}
+		if relevanceByQuery[qrel.QueryID] == nil {
+			relevanceByQuery[qrel.QueryID] = make(map[string]int)
+		}
+		relevanceByQuery[qrel.QueryID][qrel.DocumentID] = max(relevanceByQuery[qrel.QueryID][qrel.DocumentID], qrel.Relevance)
+	}
+	return relevanceByQuery, nil
+}
+
+// evaluateRankedQuery 按首次出现的唯一候选计算单条查询的 Recall、Precision、MRR 和 NDCG。
+func evaluateRankedQuery(relevant map[string]int, ranking []RankedDocument, k int) RetrievalMetrics {
+	metrics := RetrievalMetrics{}
+	seen := make(map[string]struct{}, min(k, len(ranking)))
+	hits := 0
+	reciprocalRank := 0.0
+	dcg := 0.0
+	rank := 0
+	for _, candidate := range ranking {
+		if rank == k {
+			break
+		}
+		if _, duplicate := seen[candidate.DocumentID]; duplicate {
+			continue
+		}
+		seen[candidate.DocumentID] = struct{}{}
+		rank++
+		relevance := relevant[candidate.DocumentID]
+		if relevance <= 0 {
+			continue
+		}
+		hits++
+		if reciprocalRank == 0 {
+			reciprocalRank = 1 / float64(rank)
+		}
+		dcg += discountedGain(relevance, rank)
+	}
+
+	idealRelevance := make([]int, 0, len(relevant))
+	for _, relevance := range relevant {
+		idealRelevance = append(idealRelevance, relevance)
+	}
+	slices.Sort(idealRelevance)
+	slices.Reverse(idealRelevance)
+	idcg := 0.0
+	for index, relevance := range idealRelevance[:min(k, len(idealRelevance))] {
+		idcg += discountedGain(relevance, index+1)
+	}
+
+	metrics.Recall = float64(hits) / float64(len(relevant))
+	metrics.Precision = float64(hits) / float64(k)
+	metrics.MRR = reciprocalRank
+	if idcg > 0 {
+		metrics.NDCG += dcg / idcg
+	}
+	return metrics
 }
 
 func discountedGain(relevance, rank int) float64 {

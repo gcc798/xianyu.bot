@@ -141,71 +141,95 @@ func (s *Message) handleParsed(ctx context.Context, accountID uint, messages []p
 	if err := s.db.WithContext(ctx).Select("id", "owner_id", "external_user_id").First(&account, accountID).Error; err != nil {
 		return err
 	}
-	latestHistory := make(map[string]string)
-	if history {
-		latestTime := make(map[string]int64)
-		for _, item := range messages {
-			if item.MessageTime >= latestTime[item.SessionID] {
-				latestTime[item.SessionID] = item.MessageTime
-				latestHistory[item.SessionID] = item.PNMID
-			}
-		}
-	}
+	latestHistory := latestHistoryMessageIDs(messages, history)
 	for _, item := range messages {
-		direction := "inbound"
-		if sameGoofishUser(item.SenderUserID, account.ExternalUserID) {
-			direction = "outbound"
-		}
-		record := model.Message{
-			OwnerID: account.OwnerID, AccountID: accountID, PNMID: item.PNMID, SessionID: item.SessionID,
-			ContentType: item.ContentType, Content: item.Content, SenderUserName: item.SenderUserName,
-			SenderUserID: item.SenderUserID, SenderAppVersion: item.SenderAppVersion,
-			SenderPlatform: item.SenderPlatform, ReminderURL: item.ReminderURL,
-			ExternalProductID: item.ProductID, ExternalOrderID: item.OrderID, MessageTime: item.MessageTime,
-			Direction: direction, Source: "remote",
-		}
+		record := remoteMessageRecord(account, accountID, item)
 		shouldSuggest := !history || (latestHistory[item.SessionID] == item.PNMID && item.MessageTime >= time.Now().Add(-5*time.Minute).UnixMilli())
-		created := false
-		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
-			if result.Error != nil {
-				return result.Error
-			}
-			created = result.RowsAffected == 1
-			if created && shouldSuggest && s.customerTasks != nil && direction == "inbound" && item.ContentType == 1 &&
-				strings.TrimSpace(item.Content) != "" && item.SessionID != "" && item.SenderUserID != "" {
-				_, _, err := s.customerTasks.CreateCustomerReplyTaskInTransaction(ctx, tx, record)
-				return err
-			}
-			return nil
-		})
+		created, err := s.persistRemoteMessage(ctx, &record, item, shouldSuggest)
 		if err != nil {
 			return err
 		}
-		if created {
-			s.events.Record(ctx, model.BusinessEvent{OwnerID: account.OwnerID, AccountID: account.ID, Type: "message", Status: "success", Summary: "收到并保存闲鱼消息"})
-			if direction == "outbound" {
-				s.mergeLocalOutbound(ctx, record)
-				continue
-			}
-			if s.orders != nil {
-				orderRecord, err := s.orders.UpsertFromMessage(ctx, account, record)
-				if err != nil {
-					return err
-				}
-				if orderRecord != nil && s.delivery != nil {
-					if err := s.delivery.Plan(ctx, *orderRecord); err != nil {
-						return err
-					}
-				}
-			}
-			if !shouldSuggest {
-				continue
-			}
-			if err := s.scheduleAutoReply(ctx, account, record); err != nil {
+		if !created {
+			continue
+		}
+		if err := s.processCreatedRemoteMessage(ctx, account, record, shouldSuggest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// latestHistoryMessageIDs 返回每个会话时间最新的历史消息 ID，用于限制历史记录触发回复。
+func latestHistoryMessageIDs(messages []protocol.ChatMessage, history bool) map[string]string {
+	latest := make(map[string]string)
+	if !history {
+		return latest
+	}
+	latestTime := make(map[string]int64)
+	for _, item := range messages {
+		if item.MessageTime >= latestTime[item.SessionID] {
+			latestTime[item.SessionID] = item.MessageTime
+			latest[item.SessionID] = item.PNMID
+		}
+	}
+	return latest
+}
+
+// remoteMessageRecord 将协议消息映射为带账号归属和收发方向的持久化记录。
+func remoteMessageRecord(account model.Account, accountID uint, item protocol.ChatMessage) model.Message {
+	direction := "inbound"
+	if sameGoofishUser(item.SenderUserID, account.ExternalUserID) {
+		direction = "outbound"
+	}
+	return model.Message{
+		OwnerID: account.OwnerID, AccountID: accountID, PNMID: item.PNMID, SessionID: item.SessionID,
+		ContentType: item.ContentType, Content: item.Content, SenderUserName: item.SenderUserName,
+		SenderUserID: item.SenderUserID, SenderAppVersion: item.SenderAppVersion,
+		SenderPlatform: item.SenderPlatform, ReminderURL: item.ReminderURL,
+		ExternalProductID: item.ProductID, ExternalOrderID: item.OrderID, MessageTime: item.MessageTime,
+		Direction: direction, Source: "remote",
+	}
+}
+
+// persistRemoteMessage 幂等保存消息，并在同一事务内创建符合条件的人工客服建议任务。
+func (s *Message) persistRemoteMessage(ctx context.Context, record *model.Message, item protocol.ChatMessage, shouldSuggest bool) (bool, error) {
+	created := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
+		if result.Error != nil {
+			return result.Error
+		}
+		created = result.RowsAffected == 1
+		if created && shouldSuggest && s.customerTasks != nil && record.Direction == "inbound" && item.ContentType == 1 &&
+			strings.TrimSpace(item.Content) != "" && item.SessionID != "" && item.SenderUserID != "" {
+			_, _, err := s.customerTasks.CreateCustomerReplyTaskInTransaction(ctx, tx, *record)
+			return err
+		}
+		return nil
+	})
+	return created, err
+}
+
+// processCreatedRemoteMessage 按收发方向执行订单发货与自动回复等入库后流程。
+func (s *Message) processCreatedRemoteMessage(ctx context.Context, account model.Account, record model.Message, shouldSuggest bool) error {
+	s.events.Record(ctx, model.BusinessEvent{OwnerID: account.OwnerID, AccountID: account.ID, Type: "message", Status: "success", Summary: "收到并保存闲鱼消息"})
+	if record.Direction == "outbound" {
+		s.mergeLocalOutbound(ctx, record)
+		return nil
+	}
+	if s.orders != nil {
+		orderRecord, err := s.orders.UpsertFromMessage(ctx, account, record)
+		if err != nil {
+			return err
+		}
+		if orderRecord != nil && s.delivery != nil {
+			if err := s.delivery.Plan(ctx, *orderRecord); err != nil {
 				return err
 			}
 		}
+	}
+	if shouldSuggest {
+		return s.scheduleAutoReply(ctx, account, record)
 	}
 	return nil
 }

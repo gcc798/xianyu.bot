@@ -53,9 +53,15 @@ func (s *PGVectorStore) EnsureIndex(ctx context.Context, index rag.IndexSpec) er
 			}
 			return nil
 		}
+		return createPGVectorPhysicalIndex(tx, index, physicalName)
+	})
+	return classifyVectorStoreError("确保 pgvector 索引", err)
+}
 
-		// 表名只来自索引 ID 的 SHA-256 摘要，不拼接外部可控标识。
-		createTable := fmt.Sprintf(`CREATE TABLE %s (
+// createPGVectorPhysicalIndex 创建物理表、查询索引并登记索引配置，调用方负责事务和并发锁。
+func createPGVectorPhysicalIndex(tx *gorm.DB, index rag.IndexSpec, physicalName string) error {
+	// 表名只来自索引 ID 的 SHA-256 摘要，不拼接外部可控标识。
+	createTable := fmt.Sprintf(`CREATE TABLE %s (
 			chunk_id VARCHAR(255) PRIMARY KEY,
 			content TEXT NOT NULL,
 			owner_id BIGINT NOT NULL,
@@ -73,34 +79,33 @@ func (s *PGVectorStore) EnsureIndex(ctx context.Context, index rag.IndexSpec) er
 			embedding vector(%d) NOT NULL,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`, physicalName, index.Dimensions)
-		if err := tx.Exec(createTable).Error; err != nil {
-			return fmt.Errorf("创建 pgvector 物理表: %w", err)
-		}
-		metadataIndex := fmt.Sprintf(`CREATE INDEX %s_scope_idx ON %s (owner_id, scope, account_id, index_version_id)`, physicalName, physicalName)
-		if err := tx.Exec(metadataIndex).Error; err != nil {
-			return fmt.Errorf("创建 pgvector 权限索引: %w", err)
-		}
-		productIndex := fmt.Sprintf(`CREATE INDEX %s_products_idx ON %s USING GIN (product_ids)`, physicalName, physicalName)
-		if err := tx.Exec(productIndex).Error; err != nil {
-			return fmt.Errorf("创建 pgvector 商品索引: %w", err)
-		}
-		opClass, err := pgVectorOperatorClass(index.Distance)
-		if err != nil {
-			return err
-		}
-		hnswIndex := fmt.Sprintf(`CREATE INDEX %s_embedding_idx ON %s USING hnsw (embedding %s)`, physicalName, physicalName, opClass)
-		if err := tx.Exec(hnswIndex).Error; err != nil {
-			return fmt.Errorf("创建 pgvector HNSW 索引: %w", err)
-		}
-		if err := tx.Exec(`INSERT INTO rag_vector_indexes
+	if err := tx.Exec(createTable).Error; err != nil {
+		return fmt.Errorf("创建 pgvector 物理表: %w", err)
+	}
+	// 权限和商品过滤索引与向量索引一起创建，确保物理索引可直接用于完整检索条件。
+	metadataIndex := fmt.Sprintf(`CREATE INDEX %s_scope_idx ON %s (owner_id, scope, account_id, index_version_id)`, physicalName, physicalName)
+	if err := tx.Exec(metadataIndex).Error; err != nil {
+		return fmt.Errorf("创建 pgvector 权限索引: %w", err)
+	}
+	productIndex := fmt.Sprintf(`CREATE INDEX %s_products_idx ON %s USING GIN (product_ids)`, physicalName, physicalName)
+	if err := tx.Exec(productIndex).Error; err != nil {
+		return fmt.Errorf("创建 pgvector 商品索引: %w", err)
+	}
+	opClass, err := pgVectorOperatorClass(index.Distance)
+	if err != nil {
+		return err
+	}
+	hnswIndex := fmt.Sprintf(`CREATE INDEX %s_embedding_idx ON %s USING hnsw (embedding %s)`, physicalName, physicalName, opClass)
+	if err := tx.Exec(hnswIndex).Error; err != nil {
+		return fmt.Errorf("创建 pgvector HNSW 索引: %w", err)
+	}
+	if err := tx.Exec(`INSERT INTO rag_vector_indexes
 			(id, provider, embedding_model, dimensions, distance, physical_name)
 			VALUES (?, ?, ?, ?, ?, ?)`, index.ID, pgVectorProvider, index.EmbeddingModel,
-			index.Dimensions, index.Distance, physicalName).Error; err != nil {
-			return fmt.Errorf("登记 pgvector 索引配置: %w", err)
-		}
-		return nil
-	})
-	return classifyVectorStoreError("确保 pgvector 索引", err)
+		index.Dimensions, index.Distance, physicalName).Error; err != nil {
+		return fmt.Errorf("登记 pgvector 索引配置: %w", err)
+	}
+	return nil
 }
 
 // Upsert 在事务内幂等写入一批 Chunk；任一记录失败时整批回滚。

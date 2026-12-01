@@ -395,6 +395,7 @@ func (s *ResourceCatalog) PresignDelivery(ctx context.Context, taskID uint, toke
 
 // CompleteDelivery 校验上传对象并生成可用资源记录。
 func (s *ResourceCatalog) CompleteDelivery(ctx context.Context, taskID uint, token string, size int64, checksum string) (model.Resource, error) {
+	// 1：验证交付令牌、任务状态和文件摘要，拒绝不完整的上传声明。
 	task, err := s.deliveryTask(ctx, taskID, token)
 	if err != nil {
 		return model.Resource{}, err
@@ -406,6 +407,7 @@ func (s *ResourceCatalog) CompleteDelivery(ctx context.Context, taskID uint, tok
 	if size <= 0 || !sha256Pattern.MatchString(checksum) {
 		return model.Resource{}, errors.New("文件大小或 SHA-256 无效")
 	}
+	// 2：事务外检查对象存储事实，避免网络 I/O 占用数据库事务。
 	store, bucket, err := s.storage()
 	if err != nil {
 		return model.Resource{}, err
@@ -418,56 +420,70 @@ func (s *ResourceCatalog) CompleteDelivery(ctx context.Context, taskID uint, tok
 		return model.Resource{}, errors.New("上传对象大小不匹配")
 	}
 
+	// 3：事务内幂等创建资源与来源，并原子完成任务状态。
+	resource, err := s.persistDeliveredResource(ctx, task, bucket, size, checksum)
+	if err == nil {
+		task.State, task.Stage, task.ProgressPercent = "completed", "completed", 100
+		task.ProgressDone, task.ProgressTotal, task.ProgressUnit = size, size, "bytes"
+		// 4：事务提交后发布完成事件，避免向订阅者报告未提交的资源。
+		s.publishResourceTaskEvent(ctx, task, "task.completed", map[string]any{"resourceId": resource.ID})
+	}
+	return resource, err
+}
+
+// persistDeliveredResource 在单一事务内幂等保存资源、来源与完成状态；任一写入失败时全部回滚。
+func (s *ResourceCatalog) persistDeliveredResource(ctx context.Context, task model.ResourceTask, bucket string, size int64, checksum string) (model.Resource, error) {
 	var resource model.Resource
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1：先复用已登记资源，保证重复完成请求不会创建第二条记录。
 		if err := tx.Where("task_id = ? AND owner_id = ?", task.ID, task.OwnerID).First(&resource).Error; err == nil {
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
+			return fmt.Errorf("查询已交付资源: %w", err)
 		}
 		var candidate model.ResourceCandidate
 		if err := tx.First(&candidate, task.CandidateID).Error; err != nil {
-			return err
+			return fmt.Errorf("查询资源候选: %w", err)
 		}
 		if candidate.Size > 0 && candidate.Size != size {
 			return errors.New("上传对象与候选资源大小不匹配")
 		}
+		// 2：将候选来源固化为可用资源及来源记录，保留原始来源元数据。
 		resource = model.Resource{
 			OwnerID: task.OwnerID, TaskID: new(task.ID), Name: candidate.Name, Size: size,
 			MIMEType: candidate.MIMEType, SHA256: checksum, Bucket: bucket,
 			ObjectKey: task.UploadObjectKey, State: "available",
 		}
 		if err := tx.Create(&resource).Error; err != nil {
-			return err
+			return fmt.Errorf("保存交付资源: %w", err)
 		}
 		var source struct {
-			Name     string `json:"name"`     // Name 是来源名称。
-			Username string `json:"username"` // Username 是来源账号。
+			Name     string `json:"name"`     // 来源展示名称。
+			Username string `json:"username"` // 来源账号标识。
 		}
+		// 来源 JSON 仅补充展示信息；解析失败时仍保留原始 Metadata。
 		_ = json.Unmarshal([]byte(candidate.Source), &source)
 		resourceSource := model.ResourceSource{
 			ResourceID: resource.ID, MCPServerCode: candidate.MCPServerCode, ExternalID: candidate.ExternalID,
 			SourceName: source.Name, SourceReference: source.Username, Metadata: candidate.Source,
 		}
 		if err := tx.Create(&resourceSource).Error; err != nil {
-			return err
+			return fmt.Errorf("保存资源来源: %w", err)
 		}
-		now := time.Now()
 		result, err := json.Marshal(map[string]any{"resource_id": resource.ID})
 		if err != nil {
-			return err
+			return fmt.Errorf("编码资源交付结果: %w", err)
 		}
-		return tx.Model(&task).Updates(map[string]any{
+		// 3：资源记录和任务终态同事务提交，避免资源可见但任务仍显示未完成。
+		if err := tx.Model(&task).Updates(map[string]any{
 			"state": "completed", "stage": "completed", "progress_percent": 100,
 			"progress_done": size, "progress_total": size, "progress_unit": "bytes",
-			"result": string(result), "completed_at": now,
-		}).Error
+			"result": string(result), "completed_at": time.Now(),
+		}).Error; err != nil {
+			return fmt.Errorf("完成资源交付任务: %w", err)
+		}
+		return nil
 	})
-	if err == nil {
-		task.State, task.Stage, task.ProgressPercent = "completed", "completed", 100
-		task.ProgressDone, task.ProgressTotal, task.ProgressUnit = size, size, "bytes"
-		s.publishResourceTaskEvent(ctx, task, "task.completed", map[string]any{"resourceId": resource.ID})
-	}
 	return resource, err
 }
 

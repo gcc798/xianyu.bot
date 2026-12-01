@@ -252,7 +252,19 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 		return RAGRetrievalResult{}, err
 	}
 	timings["retrieval"] = retrievalTimeMS
-	// 5：融合两路排序，按策略选择重排和父 Chunk 扩展，再裁剪证据预算。
+	return s.buildEvidenceResult(ctx, request, profile, queries, versionIDs, timings, denseRankLists, keywordRankLists)
+}
+
+// buildEvidenceResult 融合双路召回结果，按 Profile 执行可选增强并限制最终证据预算。
+func (s *RAGRetrievalService) buildEvidenceResult(
+	ctx context.Context,
+	request RAGRetrievalRequest,
+	profile rag.RetrievalProfile,
+	queries, versionIDs []string,
+	timings map[string]int64,
+	denseRankLists, keywordRankLists [][]rag.SearchHit,
+) (RAGRetrievalResult, error) {
+	// 1：融合两路排序，按策略选择重排和父 Chunk 扩展，再裁剪证据预算。
 	fused := fuseRAGRanksMany(denseRankLists, keywordRankLists, profile.RRFConstant)
 	degradations := []string{}
 	rerankerModel := ""
@@ -268,11 +280,12 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 	}
 	if profile.ExpandParents {
 		parentStarted := time.Now()
-		fused, err = s.expandParentChunks(ctx, fused)
+		expanded, err := s.expandParentChunks(ctx, fused)
 		timings["parentExpansion"] = time.Since(parentStarted).Milliseconds()
 		if err != nil {
 			return RAGRetrievalResult{}, err
 		}
+		fused = expanded
 	}
 	evidence := rag.BuildContext(fused, request.TokenBudget)
 	if evidence == nil {
@@ -285,9 +298,6 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 	result := RAGRetrievalResult{Status: status, AnswerStatus: "insufficient_evidence", Evidence: evidence, IndexVersionIDs: versionIDs,
 		ProfileID: profile.ID, ProfileVersion: profile.Version, RewrittenQueries: queries, Degradations: degradations,
 		EmbeddingModel: s.embedding.Model, RerankerModel: rerankerModel, TimingsMS: timings}
-	if len(evidence) == 0 {
-		return result, nil
-	}
 	return result, nil
 }
 

@@ -16,8 +16,7 @@ func GinRecovery(stack bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if err := recover(); err != nil {
-				// Check for a broken connection, as it is not really a
-				// condition that warrants a panic stack trace.
+				// 客户端断开连接不属于服务端故障，避免为此记录堆栈。
 				var brokenPipe bool
 				if ne, ok := err.(*net.OpError); ok {
 					if se, ok := ne.Err.(*os.SyscallError); ok {
@@ -33,7 +32,7 @@ func GinRecovery(stack bool) gin.HandlerFunc {
 						zap.Any("error", err),
 						zap.String("request", route),
 					)
-					// If the connection is dead, we can't write a status to it.
+					// 连接已断开，无法再向客户端写入 HTTP 状态。
 					_ = c.Error(err.(error)) // nolint: errcheck
 					c.Abort()
 					return
