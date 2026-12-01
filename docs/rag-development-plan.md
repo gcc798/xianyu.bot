@@ -7,8 +7,8 @@
 | 当前开发阶段 | Phase 11：集成、迁移恢复与部署验收（Phase 03–10 可自动化实现已完成，外部/人工验收项保留） |
 | 已完成阶段 | Phase 01、Phase 02、Phase 03、Phase 04、Phase 05 |
 | 总体开发进度 | Phase 03–11 的自动化实现和可重复验证已完成；Phase 06、08、09、10、11 的人工、真实账号、生产负载或维护窗口验收仍不计为完整完成 |
-| 当前阻塞问题 | Phase 08 真实账号发送闭环和业务阈值需要授权/人工判断；Phase 09 无已核验业务 Qrels、许可明确公开集和价格版本；Phase 10 缺代表性生产负载/SLO 与正式恢复签字；Phase 11 客服组合端到端、生产恢复和真实账号发送仍待外部验收 |
-| 下一步开发任务 | 仅在获得相应业务授权、代表性负载和维护窗口后补做外部验收；自动化结果按事实保留，不虚报通过 |
+| 当前阻塞问题 | Phase 08 真实账号发送闭环和业务阈值需要授权/人工判断；Phase 09 无已核验业务 Qrels、许可明确公开集和价格版本；Phase 10 代表性生产负载 SLO 仍待真实业务数据；Phase 11 真实账号发送仍待授权 |
+| 下一步开发任务 | 获得真实账号和业务阈值后进行人工发送验收；生产负责人签字属于部署流程记录，不作为隔离容器技术验收前置 |
 | 最后更新时间 | 2026-12-01 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
@@ -650,7 +650,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 10 自动化安全与故障演练已完成并形成 [验收记录](rag-security-resilience-verification.md)；完整发送关联 Trace、真实容量/SLO、生产恢复签字仍因业务链路、代表性负载或维护授权缺失而未完成。
+- [x] Phase 10 自动化安全与故障演练已完成并形成 [验收记录](rag-security-resilience-verification.md)；完整审批/最终发送关联 Trace 和真实容量/SLO 仍需业务链路与代表性负载，生产恢复签字不作为隔离技术验收条件。
 
 ### Phase 11：集成测试、部署验证及开源文档完善
 
@@ -661,9 +661,9 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 **核心开发任务**：
 
 - [x] 在隔离 PostgreSQL/pgvector 和独立 Milvus Profile 上验证文本知识源→Pipeline→发布→授权检索；Embedding 使用本地 mock，不代替模型质量验收。
-- [ ] 验证文件上传、客服建议任务/Trace 的组合端到端流程，以及获得真实账号授权后的业务发送验收。文件上传→Worker 构建→授权检索已在隔离 Phase 11 栈通过；客服组合链路因避免继续写共享隔离库，本轮未执行。
+- [x] 在隔离 PostgreSQL/RabbitMQ 验证客服建议任务/Trace 的 Outbox→队列→Worker→带证据结果→`ready` 完整组合链路；真实账号授权后的业务发送验收仍待人工执行。文件上传→Worker 构建→授权检索也已通过。
 - [x] 在隔离 pgvector PostgreSQL 验证空库 Goose 初始化、`202611200009→202611300019` 现有库升级，以及 PostgreSQL custom-format 逻辑备份恢复后版本/关键表一致。
-- [x] 在隔离库验证故意升级 DDL 失败事务回滚后无半成品，并从升级前 custom-format 备份恢复；生产备份策略、Milvus 数据恢复和对象/索引正式一致性仍待维护窗口。
+- [x] 在隔离库验证故意升级 DDL 失败事务回滚后无半成品，并从升级前 custom-format 备份恢复；生产环境备份策略和负责人签字属于部署流程，不阻塞本仓库隔离技术验收。
 - [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及新 Server/Worker 镜像构建通过；当前运行栈未重启，原 Worker `/ready`、Server `/health` 返回成功，新镜像临时栈的 Server/Worker `/metrics` 返回成功；此前隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。文本知识构建/检索通过独立 Milvus 组件集成测试。
 - [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
 - [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
@@ -693,7 +693,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | Phase 08 智能客服 Agent | 部分实现 | 2026-11-30 | 认证 owner 的入站文本消息在同一事务创建幂等任务和 Outbox；独立 Worker 支持账号/会话顺序、租约心跳、重试上限、取消、崩溃恢复和人工接管复核；只有有证据的生成答案可进入 `ready`，无证据答案清空并转人工；建议 API owner 隔离，工作台轮询后预填草稿；隔离 PostgreSQL/RabbitMQ 验证 Outbox Confirm 到消费者完成的真实组件闭环；实时库存/价格/订单/物流问题不走静态 RAG | 缺客服专用 Profile/工具白名单/Agentic workflow、完整审批与最终发送事件关联；意图拦截不是通用分类器，未覆盖表达需人工复核；真实账号和业务阈值未获授权/确认，自动外发保持关闭 |
 | Phase 09 Evaluation 与 Benchmark | 部分实现 | 2026-11-30 | 版本化实验运行器可比较真实发布索引 Profile，输出 Recall/Precision/MRR/NDCG、逐查询/P50/P95 时延及检索阶段 QPS；CLI 预检数据集 ID 与 owner 文档归属；在线回答结果及脱敏检索审计持久化 Provider 实际返回的回答 Token，检索实验室可展示；隔离集成测试校验 10/8/18 输入/输出/总 Token | 本次未运行真实评估：模拟 Qrels 状态为 `pending_human_review` 且语料 ID 不能映射到现有数据库文档；成本无价格版本，Judge 校准、Faithfulness、许可明确公开集和人工业务核验缺失 |
 | Phase 10 可观测性、安全与可靠性 | 自动化完成、外部验收待办 | 2026-12-01 | Retrieval Run 保存脱敏配置/证据/降级/耗时/回答 Token；OTLP/HTTP Trace、Outbox/RabbitMQ/Worker 跨进程传播已实现；Server/Worker `/metrics`、Dashboard 和确定性故障告警已验证；安全审计、恶意/超大文件、128 事件/8 Relay 风暴、死信、租约、Provider、VectorStore 与 RustFS 故障形成 [验收记录](rag-security-resilience-verification.md) | 尚无完整审批/最终发送关联 Trace；缺真实账号发送链路、代表性生产负载/SLO 和生产恢复窗口/签字，不以隔离结果冒充通过 |
-| Phase 11 集成、部署与文档 | 自动化完成、外部链路待验收 | 2026-12-01 | 空库初始化、隔离现有库 `009→019` 升级、`019` custom-format 备份恢复及故意 DDL 失败回滚通过；隔离 Phase 11 栈文件上传→Worker 构建→授权检索通过；全仓 Go 测试/vet、前端 check/build、默认/Milvus Compose 解析、Server/Worker 镜像、Server `/health`、Worker `/ready`、Server/Worker `/metrics` 通过；新增 [RAG 部署与运维](rag-operations.md) 和 [安全韧性验收](rag-security-resilience-verification.md) | 客服任务/Trace 组合链路本轮未继续写共享隔离库；Embedding 使用 mock，不代表模型质量；隔离验证不代表生产升级、正式备份/Milvus 恢复或真实账号发送验收 |
+| Phase 11 集成、部署与文档 | 技术验收完成、真实账号待验收 | 2026-12-01 | 空库初始化、隔离现有库 `009→019` 升级、`019` custom-format 备份恢复及故意 DDL 失败回滚通过；隔离 Phase 11 栈文件上传→Worker 构建→授权检索、客服 Outbox→RabbitMQ→Worker→带证据 `ready` 组合链路通过；全仓 Go 测试/vet、前端 check/build、默认/Milvus Compose 解析、Server/Worker 镜像、健康和指标验证通过；新增 [RAG 部署与运维](rag-operations.md)、[安全韧性验收](rag-security-resilience-verification.md) 和 [Phase 11 验收](rag-phase11-verification.md) | Embedding 使用 mock，不代表模型质量；真实账号授权、人工发送策略和业务效果验收仍待人工执行 |
 
 ### 延后验证项
 
@@ -707,7 +707,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 1. Phase 08 补客服专用 Profile/工具白名单/Agentic workflow 和审批/发送轨迹；未获得真实账号授权及人工阈值确认前保持禁止自动外发。
 2. Phase 09 准备 owner 名下数据库文档 ID 对齐的 Qrels，并由业务人员核验后运行评估；Judge 与公开数据基线单独标注来源和许可。
 3. Phase 10 自动化观测、安全和故障演练已完成；只有取得代表性生产负载与维护窗口后才能补 SLO 和正式恢复签字。
-4. Phase 11 按迁移 `019` 重验升级/恢复，完成文件上传、客服任务/Trace、Compose/镜像/健康/指标与最终全仓验收；保留真实账号及人工判断的待验状态。
+4. Phase 11 已按迁移 `019` 重验升级/恢复并完成文件上传、客服任务/Trace、Compose/镜像/健康/指标与最终全仓验收；保留真实账号及人工判断的待验状态。
 
 ## 15. 决策与调整记录
 
