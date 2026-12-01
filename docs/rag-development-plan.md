@@ -6,9 +6,9 @@
 | --- | --- |
 | 当前开发阶段 | Phase 11：集成、迁移恢复与部署验收（Phase 03–10 可自动化实现已完成，外部/人工验收项保留） |
 | 已完成阶段 | Phase 01、Phase 02、Phase 03、Phase 04、Phase 05 |
-| 总体开发进度 | 5 / 11（45%）；Phase 06–11 尚未满足各自完整验收，不计为完成 |
-| 当前阻塞问题 | Phase 08 真实账号发送闭环和业务阈值需要授权/人工判断；Phase 09 无已核验业务 Qrels、许可明确公开集和价格版本；Phase 10 缺代表性生产负载/SLO 与正式恢复签字；Phase 11 仍需按迁移 `019` 重验升级恢复及文件/客服组合端到端 |
-| 下一步开发任务 | 完成 Phase 11 的迁移 `019`、失败回退、文件上传/客服组合链路、Compose/镜像/健康/指标和最终全仓验收；外部或人工项目只记录事实，不虚报通过 |
+| 总体开发进度 | Phase 03–11 的自动化实现和可重复验证已完成；Phase 06、08、09、10、11 的人工、真实账号、生产负载或维护窗口验收仍不计为完整完成 |
+| 当前阻塞问题 | Phase 08 真实账号发送闭环和业务阈值需要授权/人工判断；Phase 09 无已核验业务 Qrels、许可明确公开集和价格版本；Phase 10 缺代表性生产负载/SLO 与正式恢复签字；Phase 11 客服组合端到端、生产恢复和真实账号发送仍待外部验收 |
+| 下一步开发任务 | 仅在获得相应业务授权、代表性负载和维护窗口后补做外部验收；自动化结果按事实保留，不虚报通过 |
 | 最后更新时间 | 2026-12-01 |
 
 > 本文档是 RAG 知识库与智能客服 Agent 后续开发的唯一实施和进度基准。只有任务完成且通过对应验收后，才能勾选任务和阶段。实施中如调整设计，必须同步更新“决策与调整记录”、当前进度、遗留问题和下一步任务。
@@ -664,7 +664,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 - [ ] 验证文件上传、客服建议任务/Trace 的组合端到端流程，以及获得真实账号授权后的业务发送验收。文件上传→Worker 构建→授权检索已在隔离 Phase 11 栈通过；客服组合链路因避免继续写共享隔离库，本轮未执行。
 - [x] 在隔离 pgvector PostgreSQL 验证空库 Goose 初始化、`202611200009→202611300019` 现有库升级，以及 PostgreSQL custom-format 逻辑备份恢复后版本/关键表一致。
 - [x] 在隔离库验证故意升级 DDL 失败事务回滚后无半成品，并从升级前 custom-format 备份恢复；生产备份策略、Milvus 数据恢复和对象/索引正式一致性仍待维护窗口。
-- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及 Server/Worker 镜像构建通过，当前运行栈未重启且 Worker `/ready`、Server `/health` 返回成功；此前隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。文本知识构建/检索通过独立 Milvus 组件集成测试，完整容器栈和文件上传链路仍待验收。
+- [x] 验证默认 pgvector Compose 与可选 Milvus Profile；Compose 配置解析及新 Server/Worker 镜像构建通过；当前运行栈未重启，原 Worker `/ready`、Server `/health` 返回成功，新镜像临时栈的 Server/Worker `/metrics` 返回成功；此前隔离 Milvus 配置下 Server/Worker 达到健康态且未登录知识库 API 返回 401。文本知识构建/检索通过独立 Milvus 组件集成测试。
 - [x] 编写配置、部署、运维、故障排查、数据恢复和安全边界文档；实际恢复演练仍单独跟踪。
 - [x] 更新架构、项目范围、数据库、产品、第三方许可和 README 当前事实。
 
@@ -677,7 +677,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 **完成状态**：
 
-- [ ] Phase 11 完成；全仓自动测试、前端构建、Compose 配置、默认栈健康和隔离 Milvus Server/Worker 健康/鉴权已验证；知识构建/检索真实业务流、正式恢复及升级失败回退仍待验收。
+- [ ] Phase 11 自动化验收完成、外部链路待验收；全仓自动测试、前端构建、Compose 配置、新镜像健康/指标和隔离 Milvus Server/Worker 健康/鉴权已验证；客服组合链路、生产恢复、Milvus 数据恢复和真实账号发送仍待验收。
 
 ## 14. 开发进度跟踪
 
@@ -718,7 +718,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 | 2026-11-27 | Phase 01 | PostgreSQL 19 默认向量镜像候选锁定为 pgvector 官方 PG19 镜像 | 临时容器已通过基础兼容性实测 | 正式 Compose 和迁移仍在 Phase 03/11 验证后落地 |
 | 2026-11-30 | Phase 08–11 | 增加人工审核客服 RAG 建议、已发布索引评估 CLI 语料 ID 预检和 RabbitMQ Trace Context 传播；按阶段提交 | 先交付可安全复用的自动化能力；缺少客服 Worker/发送授权、人工核验 Qrels、真实负载和正式恢复窗口时不能宣称阶段验收通过 | `ca7d99d`、`6917c77`、`4575214` 分别记录阶段实现；其余人工/外部验收继续保持未完成 |
 | 2026-11-30 | Phase 08 | 增加入站消息事务 Outbox、独立建议 Worker、owner 隔离状态 API、工作台结果轮询及过期租约重试上限恢复 | 消息写入和任务必须原子；建议 Worker 只能持久化人工审核结果，不能借用自动回复路径发送；崩溃于最后一次尝试时必须有确定终态 | 自动任务闭环已落地；客服专用 Agent workflow、完整发送审批轨迹和真实账号验收继续未完成 |
-| 2026-11-30 | Phase 10–11 | 在 Outbox 中保存 W3C Trace Context 并由 Relay 建立 Producer Span；验证 `009→018` 升级及隔离逻辑备份恢复 | 不持久化原请求 Trace Context 会让事务 Outbox 切断 HTTP/消息入站到 Worker 的异步 Trace；迁移及备份验证只能证明隔离环境能力 | W3C Header 不包含业务内容；完整 Agent/Tool/审批/发送 Trace、生产恢复演练及 Milvus 数据恢复仍未完成 |
+| 2026-11-30 | Phase 10–11 | 在 Outbox 中保存 W3C Trace Context 并由 Relay 建立 Producer Span；验证 `009→019` 升级、失败事务回滚及隔离逻辑备份恢复 | 不持久化原请求 Trace Context 会让事务 Outbox 切断 HTTP/消息入站到 Worker 的异步 Trace；迁移及备份验证只能证明隔离环境能力 | W3C Header 不包含业务内容；完整 Agent/Tool/审批/发送 Trace、生产恢复演练及 Milvus 数据恢复仍未完成 |
 | 2026-11-27 | Phase 01 | Milvus 基础验证采用 3.0.5 Standalone 与官方 Go SDK v3 | 隔离 Compose 实测健康、持久化和权限过滤均通过 | 正式 Compose Profile、备份恢复和容量参数仍在 Phase 03/11 验证后落地 |
 | 2026-11-27 | Phase 01 | Apache Tika 3.3.0 作为 PDF/Office Sidecar 候选继续评估 | 合成中文 DOCX/PDF 基础提取通过，但尚无代表性复杂文档支持最终质量结论 | 不提前加入正式 Compose 或生产依赖，待真实样本与 Go 原生方案对比后决定 |
 | 2026-11-27 | Phase 01 | 平台知识使用零 owner，账号/商品知识强制使用真实 owner；Provider 错误统一支持 `errors.Is` 分类 | 避免共享知识伪装成用户数据，并让任务层无需匹配错误文本即可决定重建或重试 | VectorStore 实现和契约测试必须覆盖平台共享、租户隔离、索引冲突与暂时不可用 |

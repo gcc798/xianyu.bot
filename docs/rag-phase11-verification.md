@@ -8,7 +8,7 @@
 - 基线初始化后隔离旧库 `202611200009 -> 202611300019` 升级，领域表重命名、`trace_context` 和 `token_usage` 列存在。
 - `019` PostgreSQL custom-format 备份恢复到空目标库：Goose 版本、关键表、标记数据和 Token 用量列一致。
 - 故意在 DDL 后触发错误的升级事务回滚：半成品列未残留；从升级前备份恢复后版本和标记数据保持一致。
-- 隔离 Phase 11 Server/Worker 使用 mock Embedding：登录、文件上传、Outbox 构建任务、Worker 解析发布和带证据授权检索均通过；Server/Worker `/health`、`/ready`、`/metrics` 返回成功。
+- 隔离 Phase 11 新构建 Server/Worker 镜像使用 mock Embedding：登录、文件上传、Outbox 构建任务、Worker 解析发布和带证据授权检索均通过；Server/Worker `/health`、`/ready`、`/metrics` 返回成功。恢复的旧 Worker 仅验证 `/ready`，其 `/metrics` 不作为本次结果。
 - 默认 Compose 和 Milvus Profile 配置解析、Server/Worker 镜像构建、前端 `npm run check` 与 `npm run build` 通过。
 
 ## 未宣称通过
