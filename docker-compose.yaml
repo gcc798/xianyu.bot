@@ -16,7 +16,7 @@ volumes:
 services:
   web:
     build:
-      context: ./agent-web
+      context: ./web
       dockerfile: ./Dockerfile
     container_name: xianyu.bot.web
     restart: always

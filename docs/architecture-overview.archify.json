@@ -29,7 +29,7 @@
   },
   "components": [
     { "id": "operator", "type": "external", "label": "运营人员", "sublabel": "管理员 / 普通用户", "pos": [40, 300], "size": [145, 70] },
-    { "id": "web", "type": "frontend", "label": "agent-web", "sublabel": "React · TypeScript · Ant Design", "pos": [260, 300], "size": [190, 76] },
+    { "id": "web", "type": "frontend", "label": "web", "sublabel": "React · TypeScript · Ant Design", "pos": [260, 300], "size": [190, 76] },
     { "id": "server", "type": "backend", "label": "Go Server", "sublabel": "API · Service · Agent / Eino", "pos": [540, 300], "size": [210, 80], "tag": "本地 Tool + MCP 两级路由" },
     { "id": "database", "type": "database", "label": "PostgreSQL", "sublabel": "业务数据 · Agent 轨迹 · MCP Catalog", "pos": [860, 300], "size": [205, 76] },
     { "id": "mcp", "type": "external", "label": "MCP Servers", "sublabel": "外部工具能力 · 按需连接", "pos": [860, 125], "size": [205, 72] },

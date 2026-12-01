@@ -1,6 +1,6 @@
 # 前端
 
-`agent-web/` 是唯一维护的前端，使用 React 19、TypeScript、Vite、React Router 和 Ant Design。当前包含：
+`web/` 是唯一维护的前端，使用 React 19、TypeScript、Vite、React Router 和 Ant Design。当前包含：
 
 - 登录与退出；
 - 运营总览；

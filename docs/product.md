@@ -31,7 +31,7 @@ web
 
 ## Capabilities and Constraints
 
-- `agent-web/` 是唯一维护和部署的 Web 前端，使用 React 19、TypeScript、Vite、React Router 和 Ant Design。
+- `web/` 是唯一维护和部署的 Web 前端，使用 React 19、TypeScript、Vite、React Router 和 Ant Design。
 - 前端使用当前唯一的 Go API 合同，不保留废弃字段、路由或双响应格式的兼容代码。
 - 保留管理员与普通用户边界、用户业务数据所有权、加载/空/错误状态和危险操作确认。
 - 正式页面不使用模拟数据，不以全量列表拼接替代缺失的详情接口。
@@ -57,7 +57,7 @@ web
 ## Evidence on Hand
 
 - 真实业务和 API 合同位于 `server/internal/api/router/`、`server/internal/model/request/` 和 `server/internal/model/response/`。
-- 正式页面和交互实现位于 `agent-web/src/pages/`，接口调用和 DTO 分别位于 `agent-web/src/api/`、`agent-web/src/models/`。
+- 正式页面和交互实现位于 `web/src/pages/`，接口调用和 DTO 分别位于 `web/src/api/`、`web/src/models/`。
 - 仓库没有可公开使用的真实账号、凭据、交易数据或品牌图片；不得自行编造真实验收结果。
 
 ## Product Principles

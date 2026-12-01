@@ -14,7 +14,7 @@
 | `server/internal/xianyu` | 闲鱼协议、连接和 Tool 适配 |
 | `server/internal/infra` | PostgreSQL、RabbitMQ、日志、邮件和 HTTP 运行设施；RAG 数据访问实现位于 `rag/store` |
 | `server/internal/worker` | Worker 后台循环、健康服务与进程内任务协调 |
-| `agent-web` | 唯一维护的 Web 前端 |
+| `web` | 唯一维护的 Web 前端 |
 | `telegram.bot` | Telegram 连接、来源检索和文件下载执行器 |
 
 ## 依赖方向
@@ -60,7 +60,7 @@ Worker -> RAG Task Store -> PostgreSQL
 
 ## Web 前端
 
-`agent-web` 使用 React 19、TypeScript、Vite、React Router 和 Ant Design。应用入口负责全局主题与鉴权上下文，Router 负责页面懒加载和权限守卫，Layout 提供唯一的控制台导航；资源库、采集任务和文件运维归于资源中心，Telegram 菜单只保留连接、会话和设置。
+`web` 使用 React 19、TypeScript、Vite、React Router 和 Ant Design。应用入口负责全局主题与鉴权上下文，Router 负责页面懒加载和权限守卫，Layout 提供唯一的控制台导航；资源库、采集任务和文件运维归于资源中心，Telegram 菜单只保留连接、会话和设置。
 
 前端只实现当前 Go API 合同，不保留废弃路由、字段或响应结构的运行时兼容逻辑。
 

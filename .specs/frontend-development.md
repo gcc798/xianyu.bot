@@ -6,6 +6,6 @@
 
 ## 2. 开发要求
 
-- 前端功能写入 `agent-web/`，使用 TypeScript 和 `.tsx`。
+- 前端功能写入 `web/`，使用 TypeScript 和 `.tsx`。
 - 保留鉴权、权限、加载、空、错误、响应式和危险操作确认。
 - UI 修改必须执行 `npm run build`；重要交互还需使用真实浏览器检查。

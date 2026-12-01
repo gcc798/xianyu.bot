@@ -30,6 +30,6 @@ None. The repository currently has no published OpenSpec capabilities.
 - 后端 Agent/MCP：`server/internal/agent` 的注册表、Runner、MCP Tool、审批、资源任务和运行审计。
 - 数据模型和初始化结构：`server/internal/model` 与 `server/internal/infra/migrations/init.sql`，不新增物理外键、CHECK、ENUM 或触发器。
 - MCP 管理 API：`server/internal/agent/ai_config.go`、`server/internal/api` 与路由。
-- 控制台：`agent-web` 的 MCP 类型、API 和 `MCPSettings`。
+- 控制台：`web` 的 MCP 类型、API 和 `MCPSettings`。
 - 启动组装：`server/cmd/server/main.go` 中后台刷新、健康检查和连接回收生命周期。
 - 文档与验证：Agent/MCP 架构文档、Go 测试、前端构建、浏览器检查和受影响容器验证。

@@ -26,7 +26,7 @@
 | 会话可靠性 | 幂等键、同一 Agent 会话仅允许一个运行、取消与历史恢复 | 复用运行治理思想，新增面向闲鱼会话的串行消费与重复回复防护 |
 | 闲鱼消息 | 入站消息幂等落库、自动回复任务、延迟发送、新消息合并、人工接管、未知发送状态 | 客服 Agent 接入现有消息处理链路，不创建第二套闲鱼连接和发信实现 |
 | 文件存储 | RustFS、MinIO Go Client、短期预签名 URL、资源归属校验 | 原始知识文档和构建中间产物复用 RustFS，数据库只保存元数据与对象引用 |
-| 前端 | React 19、TypeScript、Vite、Ant Design | 在唯一维护的 `agent-web/` 中增加知识库、构建任务和检索实验室页面 |
+| 前端 | React 19、TypeScript、Vite、Ant Design | 在唯一维护的 `web/` 中增加知识库、构建任务和检索实验室页面 |
 | 部署 | Docker Compose 管理 Web、Server、PostgreSQL、RustFS、Telegram | 增加 Worker、RabbitMQ；Milvus 作为可选 Compose Profile，不影响默认 pgvector 部署 |
 
 当前需要补齐的关键能力：
@@ -79,7 +79,7 @@
 ## 4. 整体技术架构
 
 ```text
-                         ┌──────────────── agent-web ────────────────┐
+                         ┌────────────────── web ───────────────────┐
                          │ 知识管理 / 构建进度 / 检索实验室 / 轨迹 │
                          └───────────────────┬───────────────────────┘
                                              │ HTTP / SSE
@@ -150,7 +150,7 @@ Keyword Retrieval 统一由 PostgreSQL 承担：英文、编号和结构化关�
 | Embedding | `EmbeddingProvider` 注册机制；首个实现采用 OpenAI-compatible API | 可复用兼容端点生态；模型、维度和批量限制必须进入索引版本快照 |
 | Reranker | `Reranker` 可插拔接口，默认关闭 | 先取得无 Reranker 基线，再依据效果和延迟数据决定模型与启用范围 |
 | 文档解析 | Parser Registry；文本类内置解析，PDF/Office Provider 在 Phase 01 验证后锁定 | Eino 当前仅内置通用接口和文本解析；避免在未验证质量与许可前固定实现 |
-| 前端 | React、TypeScript、Ant Design | 与 `agent-web` 当前技术栈一致 |
+| 前端 | React、TypeScript、Ant Design | 与 `web` 当前技术栈一致 |
 | 迁移 | 只新增 Goose 增量迁移 | 符合现有数据库升级基线，禁止回写 `init.sql` 或生产 AutoMigrate |
 | 可观测性 | 现有 Zap/Agent Event 为基础，增加 Prometheus 指标和可选 OTLP Trace | 先保持本地可运行，再按部署环境连接 OpenTelemetry Collector |
 | 测试 | 单元测试使用现有 Testify/SQLite；Provider、迁移、RabbitMQ、pgvector、Milvus 使用真实组件集成测试 | SQLite 不支持向量、全文和队列语义，关键结论不能由 Mock 替代 |
@@ -546,7 +546,7 @@ Embedding 模型、维度、归一化方式或 Chunking 变化必须产生新索
 
 ### Phase 07：知识库管理前端与检索实验室
 
-**阶段目标**：在 `agent-web` 提供完整知识管理、任务诊断和检索策略对比界面。
+**阶段目标**：在 `web` 提供完整知识管理、任务诊断和检索策略对比界面。
 
 **前置依赖**：Phase 04、Phase 05 完成；Phase 06 的已实现策略可逐步接入。
 
