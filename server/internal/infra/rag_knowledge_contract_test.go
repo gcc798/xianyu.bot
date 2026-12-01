@@ -15,6 +15,9 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragcleanup "github.com/gcc798/xianyu.bot/internal/rag/cleanup"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -54,7 +57,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "RAG pipeline integration", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	kb, err := store.CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Pipeline test", "integration", false)
 	require.NoError(t, err)
 
@@ -65,12 +68,12 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	repeated, err := store.CreateTextBuild(t.Context(), ownerID, kb.ID, "faq", "退货规则", maliciousEvidence+trustedPolicy, pgVectorProvider, "test-embedding", 3)
 	require.NoError(t, err)
 	require.Equal(t, build.Task.ID, repeated.Task.ID, "相同内容应复用已有构建任务")
-	taskStore := NewRAGTaskStore(db)
+	taskStore := ragstore.NewRAGTaskStore(db)
 	claim, err := taskStore.ClaimBuildTask(t.Context(), build.Task.ID, build.Task.DocumentVersionID, "pipeline-test-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildTaskClaimed, claim.State)
 	vectorStore := NewPGVectorStore(db)
-	pipeline, err := NewRAGBuildPipeline(db, vectorStore, taskStore, config.Embedding{
+	pipeline, err := testRAGBuildPipeline(t, db, vectorStore, taskStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
@@ -92,11 +95,11 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	require.Equal(t, maliciousEvidence+trustedPolicy, hits[0].Document.Content)
-	retrieval, err := NewRAGRetrievalService(db, vectorStore, config.Embedding{
+	retrieval, err := testRAGRetrievalService(t, db, vectorStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
-	result, err := retrieval.Search(t.Context(), RAGRetrievalRequest{
+	result, err := retrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: "买家签收后七天内可申请退货 secret-query", TopK: 5, TokenBudget: 200,
 	})
 	require.NoError(t, err)
@@ -143,13 +146,13 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&answerModel).Error)
 	t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&answerModel).Error) })
-	answerResult, err := retrieval.Search(t.Context(), RAGRetrievalRequest{
+	answerResult, err := retrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: "退货期限是多少", TopK: 5, TokenBudget: 200,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "generated", answerResult.AnswerStatus)
 	require.Equal(t, "test-chat", answerResult.AnswerModel)
-	require.Equal(t, &RAGTokenUsage{PromptTokens: 10, CompletionTokens: 8, TotalTokens: 18}, answerResult.TokenUsage)
+	require.Equal(t, &ragretrieval.RAGTokenUsage{PromptTokens: 10, CompletionTokens: 8, TotalTokens: 18}, answerResult.TokenUsage)
 	require.Contains(t, answerResult.Answer, "七天")
 	require.Len(t, answerResult.Evidence, 1)
 	var tokenUsageAudit string
@@ -172,7 +175,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&rerankerModel).Error)
 	t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&rerankerModel).Error) })
-	timeoutResult, err := retrieval.Search(t.Context(), RAGRetrievalRequest{
+	timeoutResult, err := retrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: "退货期限是多少", TopK: 5, TokenBudget: 200,
 		ProfileID: "rerank-experiment-v1",
 	})
@@ -185,12 +188,12 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 		http.Error(writer, "provider unavailable", http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(failedEmbeddingServer.Close)
-	failedRetrieval, err := NewRAGRetrievalService(db, vectorStore, config.Embedding{
+	failedRetrieval, err := testRAGRetrievalService(t, db, vectorStore, config.Embedding{
 		BaseURL: failedEmbeddingServer.URL, Model: "test-embedding", Dimensions: 3, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
 	const failedQuery = "provider-failure-secret-query"
-	failedResult, err := failedRetrieval.Search(t.Context(), RAGRetrievalRequest{
+	failedResult, err := failedRetrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: failedQuery, TopK: 5, TokenBudget: 200,
 	})
 	require.ErrorIs(t, err, rag.ErrProviderUnavailable)
@@ -204,7 +207,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	require.Equal(t, "failed", failedAudit.Status)
 	require.Len(t, failedAudit.QuerySHA256, 64)
 	require.NotContains(t, failedAudit.QuerySHA256, failedQuery)
-	_, err = retrieval.Search(t.Context(), RAGRetrievalRequest{
+	_, err = retrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID + 1, AccountID: account.ID, Query: "退货", TopK: 5, TokenBudget: 200,
 	})
 	require.ErrorIs(t, err, rag.ErrInvalidRequest, "其他 owner 不得使用该账号范围")
@@ -215,7 +218,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	require.Equal(t, rag.BuildTaskClaimed, deleteClaim.State)
 	require.NoError(t, pipeline.ExecuteBuildTask(t.Context(), deleteClaim.Task))
 	require.NoError(t, taskStore.CompleteBuildTask(t.Context(), deleteClaim.Task.ID, "pipeline-delete-worker"))
-	cleanedIndexes, cleanedObjects, err := CleanupRAGArtifactsOnce(t.Context(), db, vectorStore, nil, "", time.Nanosecond)
+	cleanedIndexes, cleanedObjects, err := ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, nil, "", pgVectorProvider, time.Nanosecond)
 	require.NoError(t, err)
 	require.Equal(t, 1, cleanedIndexes)
 	require.Zero(t, cleanedObjects)
@@ -228,7 +231,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	var deletedKnowledgeBase model.RAGKnowledgeBase
 	require.NoError(t, db.Where("id = ? AND owner_id = ?", kb.ID, ownerID).First(&deletedKnowledgeBase).Error)
 	require.Equal(t, deletedBuild.IndexVersion.ID, deletedKnowledgeBase.PublishedIndexVersionID)
-	deletedResult, err := retrieval.Search(t.Context(), RAGRetrievalRequest{
+	deletedResult, err := retrieval.Search(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: "买家签收后七天内可申请退货", TopK: 5, TokenBudget: 200,
 	})
 	require.NoError(t, err)
@@ -290,11 +293,11 @@ func TestRAGIndexHistoryRollbackIsOwnerScopedAndAtomic(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "RAG rollback integration", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	kb, err := NewRAGKnowledgeStore(db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Rollback test", "integration", false)
+	kb, err := testRAGKnowledgeStore(t, db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Rollback test", "integration", false)
 	require.NoError(t, err)
-	store := NewRAGKnowledgeStore(db)
-	first := model.RAGIndexVersion{ID: "rollback-first-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: ragPipelineVersion, State: string(rag.IndexRetired), RetiredAt: new(time.Now().Add(-time.Minute))}
-	second := model.RAGIndexVersion{ID: "rollback-second-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: ragPipelineVersion, State: string(rag.IndexPublished)}
+	store := testRAGKnowledgeStore(t, db)
+	first := model.RAGIndexVersion{ID: "rollback-first-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: "text-rune-700-overlap-100-v1", State: string(rag.IndexRetired), RetiredAt: new(time.Now().Add(-time.Minute))}
+	second := model.RAGIndexVersion{ID: "rollback-second-" + fmt.Sprint(ownerID), KnowledgeBaseID: kb.ID, OwnerID: ownerID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: string(rag.DistanceCosine), PipelineVersion: "text-rune-700-overlap-100-v1", State: string(rag.IndexPublished)}
 	require.NoError(t, db.Create(&first).Error)
 	require.NoError(t, db.Create(&second).Error)
 	require.NoError(t, db.Model(&kb).Update("published_index_version_id", second.ID).Error)
@@ -342,7 +345,7 @@ func TestRAGBuildRetryKeepsPublishedIndexUntilAnotherWorkerCompletes(t *testing.
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "RAG worker handoff", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	kb, err := store.CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Worker handoff", "integration", false)
 	require.NoError(t, err)
 
@@ -369,12 +372,12 @@ func TestRAGBuildRetryKeepsPublishedIndexUntilAnotherWorkerCompletes(t *testing.
 	t.Cleanup(embeddingServer.Close)
 
 	vectorStore := NewPGVectorStore(db)
-	taskStore := NewRAGTaskStore(db)
-	pipeline, err := NewRAGBuildPipeline(db, vectorStore, taskStore, config.Embedding{
+	taskStore := ragstore.NewRAGTaskStore(db)
+	pipeline, err := testRAGBuildPipeline(t, db, vectorStore, taskStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
-	var builds []RAGTextBuild
+	var builds []ragstore.RAGTextBuild
 	t.Cleanup(func() {
 		for _, build := range builds {
 			index := rag.IndexSpec{ID: build.IndexVersion.ID, Provider: pgVectorProvider, EmbeddingModel: "test-embedding", Dimensions: 3, Distance: rag.DistanceCosine}
@@ -444,7 +447,7 @@ func TestRAGKnowledgeStoreRejectsForeignAccount(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "private account", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	_, err = store.CreateKnowledgeBase(t.Context(), ownerID+1, "account", &account.ID, "越权", "", false)
 	require.ErrorIs(t, err, rag.ErrInvalidRequest)
 	require.NoError(t, db.Delete(&model.Account{}, account.ID).Error)
@@ -467,7 +470,7 @@ func TestRAGKnowledgeStoreUnbindsProductIdempotently(t *testing.T) {
 	require.NoError(t, db.Create(&account).Error)
 	product := model.Product{OwnerID: ownerID, AccountID: account.ID, ExternalProductID: fmt.Sprintf("unbind-%d", time.Now().UnixNano()), Title: "商品解绑测试"}
 	require.NoError(t, db.Create(&product).Error)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	kb, err := store.CreateKnowledgeBase(t.Context(), ownerID, string(rag.ScopeProduct), &account.ID, "商品知识", "", false)
 	require.NoError(t, err)
 	require.NoError(t, store.BindProduct(t.Context(), ownerID, kb.ID, product.ID))
@@ -502,7 +505,7 @@ func TestRAGProductUnbindRevokesPublishedRetrieval(t *testing.T) {
 		Title: "七天退货商品", Status: "on_sale",
 	}
 	require.NoError(t, db.Create(&product).Error)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	kb, err := store.CreateKnowledgeBase(t.Context(), ownerID, string(rag.ScopeProduct), &account.ID, "商品退货规则", "", false)
 	require.NoError(t, err)
 	require.NoError(t, store.BindProduct(t.Context(), ownerID, kb.ID, product.ID))
@@ -542,20 +545,20 @@ func TestRAGProductUnbindRevokesPublishedRetrieval(t *testing.T) {
 		_ = json.NewEncoder(writer).Encode(map[string]any{"object": "list", "data": data, "model": "test-embedding"})
 	}))
 	t.Cleanup(embeddingServer.Close)
-	taskStore := NewRAGTaskStore(db)
+	taskStore := ragstore.NewRAGTaskStore(db)
 	claim, err := taskStore.ClaimBuildTask(t.Context(), build.Task.ID, build.Task.DocumentVersionID, "unbind-retrieval-worker", time.Minute)
 	require.NoError(t, err)
-	pipeline, err := NewRAGBuildPipeline(db, vectorStore, taskStore, config.Embedding{
+	pipeline, err := testRAGBuildPipeline(t, db, vectorStore, taskStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
 	require.NoError(t, pipeline.ExecuteBuildTask(t.Context(), claim.Task))
 	require.NoError(t, taskStore.CompleteBuildTask(t.Context(), claim.Task.ID, "unbind-retrieval-worker"))
-	retrieval, err := NewRAGRetrievalService(db, vectorStore, config.Embedding{
+	retrieval, err := testRAGRetrievalService(t, db, vectorStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
-	request := RAGRetrievalRequest{
+	request := ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, ProductID: product.ID, Query: "退货期限", TopK: 5, TokenBudget: 200,
 	}
 	result, err := retrieval.Search(t.Context(), request)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 )
 
 const (
@@ -62,17 +61,4 @@ func DecodeCustomerReplyTaskMessage(payload []byte) (CustomerReplyTaskMessage, e
 		return CustomerReplyTaskMessage{}, fmt.Errorf("%w: 客服任务消息缺少有效任务或消息 ID", ErrInvalidRequest)
 	}
 	return message, nil
-}
-
-// RequiresLiveXianyuData 保守识别必须读取实时商品、订单或物流状态的问题。
-func RequiresLiveXianyuData(query string) bool {
-	for _, phrase := range []string{
-		"还有货", "有货吗", "有库存", "库存", "卖掉了吗", "卖出去了吗", "现在能买", "当前价格", "现在多少钱",
-		"发货了吗", "发出了吗", "订单到哪", "订单状态", "物流", "快递到哪", "包裹在哪", "签收了吗", "退款进度", "付款了吗",
-	} {
-		if strings.Contains(query, phrase) {
-			return true
-		}
-	}
-	return false
 }

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/eino-contrib/jsonschema"
-	"github.com/gcc798/xianyu.bot/internal/infra"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
 )
 
 type ragSearchInput struct {
@@ -17,11 +17,11 @@ type ragSearchInput struct {
 }
 
 type ragSearchTool struct {
-	search func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error)
+	search func(context.Context, uint, uint, uint, string, int, int) (ragretrieval.RAGRetrievalResult, error)
 }
 
 // NewRAGSearch 创建复用管理端权限解析的只读知识检索工具。
-func NewRAGSearch(search func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error)) Tool {
+func NewRAGSearch(search func(context.Context, uint, uint, uint, string, int, int) (ragretrieval.RAGRetrievalResult, error)) Tool {
 	return &ragSearchTool{search: search}
 }
 

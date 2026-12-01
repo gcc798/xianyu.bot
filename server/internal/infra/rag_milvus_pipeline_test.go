@@ -14,6 +14,8 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -60,10 +62,10 @@ func TestMilvusKnowledgeBuildAndRetrieval(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "Milvus RAG E2E", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	knowledgeStore := NewRAGKnowledgeStore(db)
+	knowledgeStore := testRAGKnowledgeStore(t, db)
 	kb, err := knowledgeStore.CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "Milvus pipeline", "isolated E2E", false)
 	require.NoError(t, err)
-	var build RAGTextBuild
+	var build ragstore.RAGTextBuild
 	t.Cleanup(func() {
 		if build.IndexVersion.ID != "" {
 			index := rag.IndexSpec{ID: build.IndexVersion.ID, Provider: milvusProvider, EmbeddingModel: "milvus-e2e-embedding", Dimensions: 3, Distance: rag.DistanceCosine}
@@ -90,22 +92,22 @@ func TestMilvusKnowledgeBuildAndRetrieval(t *testing.T) {
 	})
 	build, err = knowledgeStore.CreateTextBuild(t.Context(), ownerID, kb.ID, "faq", "退货规则", "买家签收后七天内可申请退货。", milvusProvider, "milvus-e2e-embedding", 3)
 	require.NoError(t, err)
-	taskStore := NewRAGTaskStore(db)
+	taskStore := ragstore.NewRAGTaskStore(db)
 	claim, err := taskStore.ClaimBuildTask(t.Context(), build.Task.ID, build.Task.DocumentVersionID, "milvus-e2e-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildTaskClaimed, claim.State)
-	pipeline, err := NewRAGBuildPipeline(db, vectorStore, taskStore, config.Embedding{
+	pipeline, err := testRAGBuildPipeline(t, db, vectorStore, taskStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "milvus-e2e-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
 	require.NoError(t, pipeline.ExecuteBuildTask(t.Context(), claim.Task))
 	require.NoError(t, taskStore.CompleteBuildTask(t.Context(), claim.Task.ID, "milvus-e2e-worker"))
 
-	retrieval, err := NewRAGRetrievalService(db, vectorStore, config.Embedding{
+	retrieval, err := testRAGRetrievalService(t, db, vectorStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "milvus-e2e-embedding", Dimensions: 3, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
-	result, err := retrieval.RankForEvaluation(t.Context(), RAGRetrievalRequest{
+	result, err := retrieval.RankForEvaluation(t.Context(), ragretrieval.RAGRetrievalRequest{
 		OwnerID: ownerID, AccountID: account.ID, Query: "退货期限是多少", TopK: 5, TokenBudget: 200,
 	})
 	require.NoError(t, err)

@@ -1,4 +1,4 @@
-package infra
+package retrieval
 
 import (
 	"cmp"
@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
-	openaiembedding "github.com/cloudwego/eino-ext/components/embedding/openai"
 	openai "github.com/cloudwego/eino-ext/components/model/openai"
+	"github.com/cloudwego/eino/components/embedding"
 	"github.com/cloudwego/eino/schema"
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -28,8 +29,9 @@ import (
 type RAGRetrievalService struct {
 	db          *gorm.DB
 	vectorStore rag.VectorStore
+	embedder    embedding.Embedder
 	embedding   config.Embedding
-	profiles    *RAGRetrievalProfileStore
+	profiles    *ragstore.RAGRetrievalProfileStore
 }
 
 // RAGRetrievalRequest 只携带业务范围标识；owner 与索引版本由服务端解析。
@@ -87,13 +89,13 @@ type ragKeywordHit struct {
 	Rank              int    `gorm:"column:rank"`
 }
 
-// NewRAGRetrievalService 固定查询 Embedding 模型并复用已启动的 VectorStore。
-func NewRAGRetrievalService(db *gorm.DB, vectorStore rag.VectorStore, settings config.Embedding) (*RAGRetrievalService, error) {
+// NewRAGRetrievalService 注入查询 Embedding 与 VectorStore，并固定当前检索模型配置。
+func NewRAGRetrievalService(db *gorm.DB, vectorStore rag.VectorStore, settings config.Embedding, embedder embedding.Embedder) (*RAGRetrievalService, error) {
 	if db == nil || vectorStore == nil || strings.TrimSpace(settings.BaseURL) == "" ||
-		strings.TrimSpace(settings.Model) == "" || settings.Dimensions <= 0 || settings.TimeoutSeconds <= 0 {
+		strings.TrimSpace(settings.Model) == "" || settings.Dimensions <= 0 || settings.TimeoutSeconds <= 0 || embedder == nil {
 		return nil, errors.New("RAG 检索缺少数据库、向量库或 Embedding 配置")
 	}
-	return &RAGRetrievalService{db: db, vectorStore: vectorStore, embedding: settings, profiles: NewRAGRetrievalProfileStore(db)}, nil
+	return &RAGRetrievalService{db: db, vectorStore: vectorStore, embedder: embedder, embedding: settings, profiles: ragstore.NewRAGRetrievalProfileStore(db)}, nil
 }
 
 // Search 根据 owner、闲鱼账号和可选商品绑定解析已发布索引，再执行双路召回与证据预算裁剪。
@@ -201,17 +203,8 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 		queries = rewriteRAGQueries(request.Query)
 	}
 	embeddingStarted := time.Now()
-	encoding := openaiembedding.EmbeddingEncodingFormatFloat
-	embedder, err := openaiembedding.NewEmbedder(ctx, &openaiembedding.EmbeddingConfig{
-		BaseURL: s.embedding.BaseURL, APIKey: s.embedding.APIKey, Model: s.embedding.Model,
-		Dimensions: new(s.embedding.Dimensions), EncodingFormat: &encoding,
-		Timeout: time.Duration(s.embedding.TimeoutSeconds) * time.Second,
-	})
-	if err != nil {
-		return RAGRetrievalResult{}, fmt.Errorf("创建查询 Embedding Provider: %w", err)
-	}
 	embeddingCtx, embeddingSpan := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.embedding")
-	queryVectors, err := embedder.EmbedStrings(embeddingCtx, queries)
+	queryVectors, err := s.embedder.EmbedStrings(embeddingCtx, queries)
 	if err != nil {
 		embeddingSpan.RecordError(err)
 		embeddingSpan.SetStatus(codes.Error, "embedding unavailable")

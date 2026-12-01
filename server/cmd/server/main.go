@@ -79,16 +79,28 @@ func run() error {
 		return fmt.Errorf("VectorStore became unhealthy during startup: %w", err)
 	}
 	mailSender := mail.NewSender(settings.Email)
+	objectStore, objectBucket, err := infra.NewObjectStore(settings.ObjectStore)
+	if err != nil {
+		return fmt.Errorf("initialize RustFS: %w", err)
+	}
+	embedder, err := infra.NewEmbeddingClient(settings.Embedding)
+	if err != nil {
+		return fmt.Errorf("initialize Embedding Provider: %w", err)
+	}
 	var sendMail func(string, string) error
 	if settings.Email.To != "" {
 		sendMail = func(subject string, body string) error {
 			return mailSender.Send(settings.Email.To, subject, body)
 		}
 	}
-	svc := service.New(ctx, db, sendMail, service.RAGKnowledgeSettings{
+	svc, err := service.New(ctx, db, sendMail, service.RAGKnowledgeSettings{
 		Provider: settings.Vector.Provider, EmbeddingModel: settings.Embedding.Model, Dimensions: settings.Embedding.Dimensions,
-		VectorStore: vectorStore, Embedding: settings.Embedding,
+		VectorStore: vectorStore, Embedding: settings.Embedding, Embedder: embedder,
+		ObjectStore: objectStore, ObjectBucket: objectBucket,
 	})
+	if err != nil {
+		return fmt.Errorf("initialize services: %w", err)
+	}
 	if err := agent.Initialize(ctx, db); err != nil {
 		return fmt.Errorf("initialize Agent: %w", err)
 	}
@@ -108,7 +120,7 @@ func run() error {
 		defer cancel()
 		_ = mcpRegistry.CloseRuntimeConnections(closeContext)
 	}()
-	resources := agent.NewResourceCatalog(db, events, mcpRegistry)
+	resources := agent.NewResourceCatalog(db, events, mcpRegistry, objectStore, objectBucket)
 	resources.StartTelegramTasks(ctx)
 	sessions := agent.NewSession(db)
 	aiConfig := agent.NewAIConfig(db, mcpRegistry)
@@ -130,6 +142,6 @@ func run() error {
 		}
 		return vectorStore.Health(checkCtx)
 	}
-	metrics := infra.OperationalMetricsHandler(db, nil, readiness)
+	metrics := infra.OperationalMetricsHandler(db, nil, nil, readiness)
 	return infra.RunServer(ctx, routes.Engine(jwt, metrics), settings.HTTP.Port)
 }

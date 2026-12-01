@@ -15,7 +15,9 @@ import (
 // TestUserAPIRejectsMissingRequiredFields 验证对应测试场景。
 func TestUserAPIRejectsMissingRequiredFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	api := New(systemService.New(t.Context(), nil, nil), nil, nil, nil, nil, nil, nil).User
+	services, err := systemService.New(t.Context(), nil, nil)
+	require.NoError(t, err)
+	api := New(services, nil, nil, nil, nil, nil, nil).User
 	tests := []struct {
 		name    string
 		body    string

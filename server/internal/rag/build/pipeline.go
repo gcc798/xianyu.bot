@@ -1,4 +1,5 @@
-package infra
+// Package build 将不可变文档快照构建为可发布的 RAG 索引版本。
+package build
 
 import (
 	"bytes"
@@ -11,21 +12,18 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	openaiembedding "github.com/cloudwego/eino-ext/components/embedding/openai"
 	"github.com/cloudwego/eino/components/embedding"
 	"github.com/cloudwego/eino/schema"
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -51,7 +49,7 @@ type ragPipelineSource struct {
 type RAGBuildPipeline struct {
 	db           *gorm.DB
 	vectorStore  rag.VectorStore
-	tasks        *RAGTaskStore
+	tasks        *ragstore.RAGTaskStore
 	embedder     embedding.Embedder
 	settings     config.Embedding
 	objectStore  *minio.Client
@@ -61,24 +59,16 @@ type RAGBuildPipeline struct {
 }
 
 // NewRAGBuildPipeline 固定本 Worker 使用的 Embedding 模型和批量参数。
-func NewRAGBuildPipeline(db *gorm.DB, vectorStore rag.VectorStore, taskStore *RAGTaskStore, settings config.Embedding) (*RAGBuildPipeline, error) {
-	if db == nil || vectorStore == nil || taskStore == nil || strings.TrimSpace(settings.BaseURL) == "" ||
+// NewBuildPipeline 使用入口初始化并注入的依赖创建文档构建 Pipeline。
+func NewBuildPipeline(db *gorm.DB, vectorStore rag.VectorStore, taskStore *ragstore.RAGTaskStore, settings config.Embedding, embedder embedding.Embedder, objectStore *minio.Client, objectBucket, tikaURL string) (*RAGBuildPipeline, error) {
+	if db == nil || vectorStore == nil || taskStore == nil || embedder == nil ||
 		strings.TrimSpace(settings.Model) == "" || settings.Dimensions <= 0 || settings.BatchSize <= 0 || settings.TimeoutSeconds <= 0 {
-		return nil, errors.New("RAG Pipeline 缺少数据库、向量库或有效 Embedding 配置")
-	}
-	encodingFormat := openaiembedding.EmbeddingEncodingFormatFloat
-	embedder, err := openaiembedding.NewEmbedder(context.Background(), &openaiembedding.EmbeddingConfig{
-		BaseURL: settings.BaseURL, APIKey: settings.APIKey, Model: settings.Model,
-		Dimensions: new(settings.Dimensions), EncodingFormat: &encodingFormat,
-		Timeout: time.Duration(settings.TimeoutSeconds) * time.Second,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("创建 Embedding Provider: %w", err)
+		return nil, errors.New("RAG Pipeline 缺少数据库、向量库、Embedding 或有效模型配置")
 	}
 	return &RAGBuildPipeline{
 		db: db, vectorStore: vectorStore, tasks: taskStore, embedder: embedder, settings: settings,
-		objectStore: ragObjectStoreFromEnv(), objectBucket: strings.TrimSpace(os.Getenv("RUSTFS_BUCKET")),
-		tikaURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("RAG_TIKA_URL")), "/"),
+		objectStore: objectStore, objectBucket: strings.TrimSpace(objectBucket),
+		tikaURL:    strings.TrimRight(strings.TrimSpace(tikaURL), "/"),
 		httpClient: &http.Client{Timeout: 3 * time.Minute},
 	}, nil
 }
@@ -312,21 +302,6 @@ func (p *RAGBuildPipeline) parseWithTika(ctx context.Context, raw []byte, conten
 func ragDocumentDigest(content []byte) string {
 	digest := sha256.Sum256(content)
 	return hex.EncodeToString(digest[:])
-}
-
-func ragObjectStoreFromEnv() *minio.Client {
-	endpoint := strings.TrimSpace(os.Getenv("RUSTFS_ENDPOINT"))
-	accessKey := strings.TrimSpace(os.Getenv("RUSTFS_ACCESS_KEY"))
-	secretKey := strings.TrimSpace(os.Getenv("RUSTFS_SECRET_KEY"))
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || accessKey == "" || secretKey == "" {
-		return nil
-	}
-	client, err := minio.New(parsed.Host, &minio.Options{Creds: credentials.NewStaticV4(accessKey, secretKey, ""), Secure: parsed.Scheme == "https"})
-	if err != nil {
-		return nil
-	}
-	return client
 }
 
 func (p *RAGBuildPipeline) publishIndex(ctx context.Context, index model.RAGIndexVersion, sources []ragPipelineSource, chunkCount int64) error {

@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/cloudwego/eino/components/embedding"
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	"github.com/minio/minio-go/v7"
 	"gorm.io/gorm"
 )
 
@@ -33,15 +36,18 @@ type Service struct {
 
 // RAGKnowledgeSettings 固定用户提交来源时使用的索引 Provider 与 Embedding 模型。
 type RAGKnowledgeSettings struct {
-	Provider       string           // Provider 是当前启用的 VectorStore。
-	EmbeddingModel string           // EmbeddingModel 是 Worker 固定使用的模型名。
-	Dimensions     int              // Dimensions 是模型输出向量维度。
-	VectorStore    rag.VectorStore  // VectorStore 执行经授权的 Dense Search。
-	Embedding      config.Embedding // Embedding 固定查询使用的兼容 API 和模型快照。
+	Provider       string             // Provider 是当前启用的 VectorStore。
+	EmbeddingModel string             // EmbeddingModel 是 Worker 固定使用的模型名。
+	Dimensions     int                // Dimensions 是模型输出向量维度。
+	VectorStore    rag.VectorStore    // VectorStore 执行经授权的 Dense Search。
+	Embedding      config.Embedding   // Embedding 固定查询使用的兼容 API 和模型快照。
+	ObjectStore    *minio.Client      // ObjectStore 由进程入口初始化，知识库模块不创建外部客户端。
+	ObjectBucket   string             // ObjectBucket 是知识附件上传及索引读取使用的存储桶。
+	Embedder       embedding.Embedder // Embedder 是入口初始化并共享的 Embedding Provider。
 }
 
 // New 组装共享同一数据库和根上下文的全部业务服务。
-func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, string) error, ragSettings ...RAGKnowledgeSettings) *Service {
+func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, string) error, ragSettings ...RAGKnowledgeSettings) (*Service, error) {
 	root := contextOrBackground(ctx)
 	events := NewBusinessEvent(db)
 	accounts := NewAccount(db, events)
@@ -63,7 +69,10 @@ func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, st
 	if len(ragSettings) > 0 {
 		knowledgeSettings = ragSettings[0]
 	}
-	knowledge := NewRAGKnowledge(db, knowledgeSettings)
+	knowledge, err := NewRAGKnowledge(db, knowledgeSettings)
+	if err != nil {
+		return nil, fmt.Errorf("initialize knowledge service: %w", err)
+	}
 	messages.assistant = knowledge.Search
 	return &Service{
 		User:       NewUserService(db),
@@ -74,7 +83,7 @@ func New(ctx context.Context, db *gorm.DB, sendNotificationEmail func(string, st
 		TelegramAPI:  NewTelegramAPIConfig(db),
 		RAGTask:      NewRAGTask(db),
 		RAGKnowledge: knowledge,
-	}
+	}, nil
 }
 
 // contextOrBackground 保留有效根上下文，nil 时回退到后台上下文。

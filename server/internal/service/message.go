@@ -9,11 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
 	xyResponse "github.com/gcc798/xianyu.bot/internal/model/response"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
@@ -56,7 +57,7 @@ type deliveryPlanner interface {
 	Plan(context.Context, model.Order) error
 }
 
-type customerRAGSearch func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error)
+type customerRAGSearch func(context.Context, uint, uint, uint, string, int, int) (ragretrieval.RAGRetrievalResult, error)
 
 // PendingReply 保存内存中等待执行的会话回复。
 type PendingReply struct {
@@ -68,7 +69,7 @@ type PendingReply struct {
 type Message struct {
 	root          context.Context         // root 控制后台回复任务生命周期。
 	db            *gorm.DB                // db 持久化消息、接管和回复任务。
-	customerTasks *infra.RAGTaskStore     // customerTasks 与入站消息事务原子创建客服任务和 Outbox。
+	customerTasks *ragstore.RAGTaskStore  // customerTasks 与入站消息事务原子创建客服任务和 Outbox。
 	events        *BusinessEvent          // events 记录消息业务结果。
 	sender        textSender              // sender 向闲鱼会话发送文本。
 	rules         replyResolver           // rules 匹配商品回复规则。
@@ -82,7 +83,7 @@ type Message struct {
 // NewMessage 创建消息服务并初始化后台回复队列。
 func NewMessage(ctx context.Context, db *gorm.DB, events *BusinessEvent, rules *ReplyRule, orders *Order, delivery *Delivery) *Message {
 	return &Message{
-		root: contextOrBackground(ctx), db: db, customerTasks: infra.NewRAGTaskStore(db),
+		root: contextOrBackground(ctx), db: db, customerTasks: ragstore.NewRAGTaskStore(db),
 		events: events, rules: rules, orders: orders, delivery: delivery, pending: make(map[string]PendingReply),
 	}
 }
@@ -329,7 +330,7 @@ func (s *Message) UpdateTakeover(ctx context.Context, ownerID uint, input xyRequ
 }
 
 // SuggestReply 为 owner 名下的入站文本消息生成带证据建议；此方法不排队、不发送消息。
-func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (result infra.RAGRetrievalResult, err error) {
+func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (result ragretrieval.RAGRetrievalResult, err error) {
 	ctx, span := otel.Tracer("xianyu.bot/service").Start(ctx, "xianyu.customer.reply_suggestion")
 	span.SetAttributes(attribute.Int64("customer.owner_id", int64(ownerID)), attribute.Int64("customer.message_id", int64(messageID)))
 	defer func() {
@@ -340,7 +341,7 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 		span.End()
 	}()
 	if s.assistant == nil {
-		return infra.RAGRetrievalResult{}, errors.New("客服 RAG 检索配置未就绪")
+		return ragretrieval.RAGRetrievalResult{}, errors.New("客服 RAG 检索配置未就绪")
 	}
 	var task model.CustomerReplyTask
 	var taskErr error
@@ -350,30 +351,30 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 	if taskErr == nil && s.customerTasks != nil {
 		switch task.Status {
 		case model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning:
-			return infra.RAGRetrievalResult{AnswerStatus: "processing", Evidence: []rag.Evidence{}}, nil
+			return ragretrieval.RAGRetrievalResult{AnswerStatus: "processing", Evidence: []rag.Evidence{}}, nil
 		case model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman:
 			if err := json.Unmarshal(task.Result, &result); err != nil {
-				return infra.RAGRetrievalResult{}, fmt.Errorf("解析客服建议任务结果: %w", err)
+				return ragretrieval.RAGRetrievalResult{}, fmt.Errorf("解析客服建议任务结果: %w", err)
 			}
 			return result, nil
 		case model.CustomerReplyTaskCancelled:
-			return infra.RAGRetrievalResult{AnswerStatus: "cancelled", Evidence: []rag.Evidence{}}, nil
+			return ragretrieval.RAGRetrievalResult{AnswerStatus: "cancelled", Evidence: []rag.Evidence{}}, nil
 		case model.CustomerReplyTaskFailed:
-			return infra.RAGRetrievalResult{AnswerStatus: "unavailable", Evidence: []rag.Evidence{}}, nil
+			return ragretrieval.RAGRetrievalResult{AnswerStatus: "unavailable", Evidence: []rag.Evidence{}}, nil
 		}
 	} else if taskErr != nil && !errors.Is(taskErr, gorm.ErrRecordNotFound) {
-		return infra.RAGRetrievalResult{}, taskErr
+		return ragretrieval.RAGRetrievalResult{}, taskErr
 	}
 	item, err := s.ownedMessage(ctx, ownerID, messageID)
 	if err != nil {
-		return infra.RAGRetrievalResult{}, err
+		return ragretrieval.RAGRetrievalResult{}, err
 	}
 	span.SetAttributes(attribute.Int64("customer.account_id", int64(item.AccountID)))
 	if item.Direction != "inbound" || item.ContentType != 1 || strings.TrimSpace(item.Content) == "" {
-		return infra.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
+		return ragretrieval.RAGRetrievalResult{}, errors.New("仅支持为入站文本消息生成建议")
 	}
-	if rag.RequiresLiveXianyuData(item.Content) {
-		return infra.RAGRetrievalResult{AnswerStatus: customerSuggestionLiveData, Evidence: []rag.Evidence{}}, nil
+	if RequiresLiveXianyuData(item.Content) {
+		return ragretrieval.RAGRetrievalResult{AnswerStatus: customerSuggestionLiveData, Evidence: []rag.Evidence{}}, nil
 	}
 	var productID uint
 	if item.ExternalProductID != "" {
@@ -381,7 +382,7 @@ func (s *Message) SuggestReply(ctx context.Context, ownerID, messageID uint) (re
 			Where("owner_id = ? AND account_id = ? AND external_product_id = ?", ownerID, item.AccountID, item.ExternalProductID).
 			Take(&productID).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return infra.RAGRetrievalResult{}, fmt.Errorf("解析客服建议商品授权范围: %w", err)
+			return ragretrieval.RAGRetrievalResult{}, fmt.Errorf("解析客服建议商品授权范围: %w", err)
 		}
 	}
 	return s.assistant(ctx, ownerID, item.AccountID, productID, item.Content, customerSuggestionTopK, customerSuggestionTokenBudget)
@@ -442,7 +443,7 @@ func (s *Message) scheduleAutoReply(ctx context.Context, account model.Account, 
 		sameGoofishUser(item.SenderUserID, account.ExternalUserID) {
 		return nil
 	}
-	if rag.RequiresLiveXianyuData(item.Content) {
+	if RequiresLiveXianyuData(item.Content) {
 		return nil
 	}
 	var setting struct {

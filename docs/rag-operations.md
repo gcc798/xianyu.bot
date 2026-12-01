@@ -59,10 +59,10 @@ pgvector 索引和 RustFS 对象需要一起纳入备份策略。Milvus 被选�
 
 ## 指标与告警
 
-Server 的 `/metrics` 与 Worker 健康端口的 `/metrics` 以 Prometheus 文本格式公开运维指标。它们包含 Go/process 资源指标，以及以下不含业务正文、查询或凭据的聚合值：
+Server 的 `/metrics` 与 Worker 健康端口的 `/metrics` 以 Prometheus 文本格式公开运维指标。两者包含 Go/process、依赖和采集状态指标；RAG 业务记录及索引指标由 Worker Collector 提供。所有指标均不包含业务正文、查询或凭据：
 
-- `xianyu_rag_records{kind,status}`：构建任务、客服建议任务、Outbox、检索运行、Agent 运行和工具调用的当前记录数。
-- `xianyu_rag_index_versions{provider,state}`：各 VectorStore Provider 的索引版本状态。
+- `xianyu_rag_records{kind,status}`：Worker 采集的构建任务、客服建议任务、Outbox、检索运行、Agent 运行和工具调用当前记录数。
+- `xianyu_rag_index_versions{provider,state}`：Worker 采集的各 VectorStore Provider 索引版本状态。
 - `xianyu_rag_rabbitmq_queue_messages` 与 `xianyu_rag_rabbitmq_queue_consumers`：Worker 所见的固定 RAG 主队列、重试队列和死信队列状态。
 - `xianyu_rag_dependencies_ready`：进程必要依赖整体就绪状态。
 - `xianyu_rag_metrics_scrape_success{source}`：PostgreSQL 或 RabbitMQ 指标采集是否成功。

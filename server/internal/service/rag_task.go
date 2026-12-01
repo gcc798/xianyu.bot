@@ -4,19 +4,19 @@ import (
 	"context"
 	"strings"
 
-	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"gorm.io/gorm"
 )
 
 // RAGTask 管理当前用户可见的知识构建任务，不负责执行后台 Pipeline。
 type RAGTask struct {
-	store *infra.RAGTaskStore // store 原子维护任务、重试链路和 Outbox。
+	store *ragstore.RAGTaskStore // store 原子维护任务、重试链路和 Outbox。
 }
 
 // NewRAGTask 创建复用业务数据库的任务服务。
 func NewRAGTask(db *gorm.DB) *RAGTask {
-	return &RAGTask{store: infra.NewRAGTaskStore(db)}
+	return &RAGTask{store: ragstore.NewRAGTaskStore(db)}
 }
 
 // Get 返回 ownerID 名下的指定构建任务。

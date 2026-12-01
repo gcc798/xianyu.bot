@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	xyRequest "github.com/gcc798/xianyu.bot/internal/model/request"
-	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/gcc798/xianyu.bot/internal/xianyu/protocol"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -77,12 +77,12 @@ func TestRequiresLiveXianyuData(t *testing.T) {
 	for _, query := range []string{
 		"这个商品还有货吗？", "现在多少钱", "订单到哪了", "快递物流有更新吗", "退款进度怎么样",
 	} {
-		require.True(t, rag.RequiresLiveXianyuData(query), query)
+		require.True(t, RequiresLiveXianyuData(query), query)
 	}
 	for _, query := range []string{
 		"支持七天无理由退货吗？", "兑换码通过什么方式发给我？", "同城自提要注意什么？",
 	} {
-		require.False(t, rag.RequiresLiveXianyuData(query), query)
+		require.False(t, RequiresLiveXianyuData(query), query)
 	}
 }
 
@@ -97,9 +97,9 @@ func TestSuggestReplyRoutesLiveQuestionsAwayFromStaticRAG(t *testing.T) {
 	require.NoError(t, db.Create(&incoming).Error)
 
 	searchCalled := false
-	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error) {
+	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (ragretrieval.RAGRetrievalResult, error) {
 		searchCalled = true
-		return infra.RAGRetrievalResult{}, nil
+		return ragretrieval.RAGRetrievalResult{}, nil
 	}}
 	suggestion, err := service.SuggestReply(t.Context(), incoming.OwnerID, incoming.ID)
 	require.NoError(t, err)
@@ -126,9 +126,9 @@ func TestSuggestReplyTraceContainsIdentifiersButNotMessageContent(t *testing.T) 
 		otel.SetTracerProvider(previousProvider)
 		_ = provider.Shutdown(t.Context())
 	})
-	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (infra.RAGRetrievalResult, error) {
+	service := &Message{db: db, assistant: func(context.Context, uint, uint, uint, string, int, int) (ragretrieval.RAGRetrievalResult, error) {
 		t.Fatal("实时数据问题不应调用静态 RAG")
-		return infra.RAGRetrievalResult{}, nil
+		return ragretrieval.RAGRetrievalResult{}, nil
 	}}
 
 	suggestion, err := service.SuggestReply(t.Context(), incoming.OwnerID, incoming.ID)
@@ -238,7 +238,7 @@ func TestInboundTextCreatesCustomerReplyTaskAndOutboxOnce(t *testing.T) {
 	require.NoError(t, db.Create(&account).Error)
 	product := model.Product{OwnerID: account.OwnerID, AccountID: account.ID, ExternalProductID: "item-text", Title: "测试商品"}
 	require.NoError(t, db.Create(&product).Error)
-	service := &Message{db: db, events: &BusinessEvent{db: db}, customerTasks: infra.NewRAGTaskStore(db)}
+	service := &Message{db: db, events: &BusinessEvent{db: db}, customerTasks: ragstore.NewRAGTaskStore(db)}
 	message := protocol.ChatMessage{
 		PNMID: "buyer-text-1", SessionID: "session-text", ContentType: 1, Content: "这个商品支持什么用途？",
 		SenderUserID: "buyer", ProductID: product.ExternalProductID, MessageTime: 100,
@@ -371,7 +371,7 @@ func TestCustomerReplySuggestionUsesOwnedInboundMessageAndAuthorizedScope(t *tes
 	require.NoError(t, db.Create(&inbound).Error)
 	require.NoError(t, db.Create(&outbound).Error)
 	calls := 0
-	service := &Message{db: db, assistant: func(_ context.Context, ownerID, accountID, productID uint, query string, topK, tokenBudget int) (infra.RAGRetrievalResult, error) {
+	service := &Message{db: db, assistant: func(_ context.Context, ownerID, accountID, productID uint, query string, topK, tokenBudget int) (ragretrieval.RAGRetrievalResult, error) {
 		calls++
 		require.Equal(t, uint(10), ownerID)
 		require.Equal(t, account.ID, accountID)
@@ -379,7 +379,7 @@ func TestCustomerReplySuggestionUsesOwnedInboundMessageAndAuthorizedScope(t *tes
 		require.Equal(t, "多久发货？", query)
 		require.Equal(t, customerSuggestionTopK, topK)
 		require.Equal(t, customerSuggestionTokenBudget, tokenBudget)
-		return infra.RAGRetrievalResult{AnswerStatus: "generated", Answer: "通常付款后发货"}, nil
+		return ragretrieval.RAGRetrievalResult{AnswerStatus: "generated", Answer: "通常付款后发货"}, nil
 	}}
 
 	suggestion, err := service.SuggestReply(t.Context(), 10, inbound.ID)

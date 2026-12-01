@@ -1,4 +1,4 @@
-package infra
+package retrieval
 
 import (
 	"math"
@@ -9,6 +9,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -36,7 +37,7 @@ func TestRAGRetrievalProfilesAreImmutableDatabaseSnapshots(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:rag-profiles?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.RAGRetrievalProfile{}))
-	store := NewRAGRetrievalProfileStore(db)
+	store := ragstore.NewRAGRetrievalProfileStore(db)
 	baseline := model.RAGRetrievalProfile{ID: "hybrid-v1", Version: "1", RRFConstant: 60}
 	require.NoError(t, db.Create(&baseline).Error)
 

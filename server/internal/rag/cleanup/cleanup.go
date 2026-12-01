@@ -1,16 +1,15 @@
-package infra
+package cleanup
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"strings"
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
 	"github.com/minio/minio-go/v7"
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -26,20 +25,21 @@ type ragStoredObject struct {
 }
 
 // CleanupRAGArtifactsOnce 清理超出保留期的退休索引及不再被索引引用的旧文件对象。
-func CleanupRAGArtifactsOnce(
+func CleanupArtifactsOnce(
 	ctx context.Context,
 	db *gorm.DB,
 	vectorStore rag.VectorStore,
 	objectStore *minio.Client,
 	objectBucket string,
+	activeProvider string,
 	retention time.Duration,
 ) (int, int, error) {
-	if db == nil || vectorStore == nil || retention <= 0 {
+	if db == nil || vectorStore == nil || strings.TrimSpace(activeProvider) == "" || retention <= 0 {
 		return 0, 0, errors.New("RAG 产物清理缺少数据库、向量库或有效保留期")
 	}
 	cutoff := time.Now().UTC().Add(-retention)
 	// 1：先清理已经过期且不再被知识库发布指针引用的物理索引。
-	deletedIndexes, err := cleanupRetiredRAGIndexes(ctx, db, vectorStore, cutoff)
+	deletedIndexes, err := cleanupRetiredRAGIndexes(ctx, db, vectorStore, activeProvider, cutoff)
 	if err != nil {
 		return deletedIndexes, 0, err
 	}
@@ -51,16 +51,7 @@ func CleanupRAGArtifactsOnce(
 	return deletedIndexes, deletedObjects, err
 }
 
-func cleanupRetiredRAGIndexes(ctx context.Context, db *gorm.DB, vectorStore rag.VectorStore, cutoff time.Time) (int, error) {
-	activeProvider := ""
-	switch vectorStore.(type) {
-	case *PGVectorStore:
-		activeProvider = pgVectorProvider
-	case *MilvusVectorStore:
-		activeProvider = milvusProvider
-	default:
-		return 0, errors.New("无法识别活动 RAG VectorStore Provider")
-	}
+func cleanupRetiredRAGIndexes(ctx context.Context, db *gorm.DB, vectorStore rag.VectorStore, activeProvider string, cutoff time.Time) (int, error) {
 	var indexes []model.RAGIndexVersion
 	if err := db.WithContext(ctx).Table("rag_index_versions AS version").
 		Select("version.*").Joins("JOIN rag_knowledge_bases AS kb ON kb.id = version.knowledge_base_id").
@@ -167,31 +158,4 @@ func cleanupOrphanedRAGObjects(ctx context.Context, db *gorm.DB, objectStore *mi
 		}
 	}
 	return deleted, nil
-}
-
-// RunRAGArtifactCleanup 定期清理已超过 30 天保留期的退休索引与已删除文档对象。
-func RunRAGArtifactCleanup(ctx context.Context, db *gorm.DB, vectorStore rag.VectorStore, interval time.Duration) error {
-	if interval <= 0 {
-		return errors.New("RAG 产物清理间隔必须大于零")
-	}
-	const retention = 30 * 24 * time.Hour
-	objectStore := ragObjectStoreFromEnv()
-	bucket := os.Getenv("RUSTFS_BUCKET")
-	if objectStore == nil || bucket == "" {
-		zap.L().Warn("RAG RustFS 配置不可用，旧对象清理本轮跳过")
-	}
-	for {
-		indexes, objects, err := CleanupRAGArtifactsOnce(ctx, db, vectorStore, objectStore, bucket, retention)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			// 单轮清理失败保留元数据，下个周期可以安全重试。
-			zap.L().Warn("RAG 旧产物清理失败", zap.Error(err))
-		} else if indexes+objects > 0 {
-			zap.L().Info("已清理 RAG 旧产物", zap.Int("indexes", indexes), zap.Int("objects", objects))
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
 }

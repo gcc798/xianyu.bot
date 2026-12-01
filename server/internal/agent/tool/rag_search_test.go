@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
 	"github.com/stretchr/testify/require"
 )
 
@@ -14,9 +14,9 @@ func TestRAGSearchUsesRunOwnerAndFixedBudget(t *testing.T) {
 	var ownerID, accountID, productID uint
 	var query string
 	var topK, tokenBudget int
-	search := NewRAGSearch(func(_ context.Context, owner, account, product uint, text string, limit, budget int) (infra.RAGRetrievalResult, error) {
+	search := NewRAGSearch(func(_ context.Context, owner, account, product uint, text string, limit, budget int) (ragretrieval.RAGRetrievalResult, error) {
 		ownerID, accountID, productID, query, topK, tokenBudget = owner, account, product, text, limit, budget
-		return infra.RAGRetrievalResult{Status: "ok", AnswerStatus: "unavailable", Evidence: []rag.Evidence{}}, nil
+		return ragretrieval.RAGRetrievalResult{Status: "ok", AnswerStatus: "unavailable", Evidence: []rag.Evidence{}}, nil
 	})
 
 	output, err := search.Invoke(t.Context(), Scope{OwnerID: 12}, json.RawMessage(`{"accountId":23,"productId":34,"query":"退货规则"}`))

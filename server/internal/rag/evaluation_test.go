@@ -40,6 +40,11 @@ func TestRunRetrievalExperimentPreservesDatasetReviewAndProfileSnapshots(t *test
 	require.Positive(t, report.Profiles[0].QueriesPerSec)
 }
 
+func TestRankEvidencePreservesDocumentIDAndScore(t *testing.T) {
+	ranked := RankEvidence([]Evidence{{Source: EvidenceSource{DocumentID: 42}, Score: 0.75}})
+	require.Equal(t, []RankedDocument{{DocumentID: "42", Score: 0.75}}, ranked)
+}
+
 func TestRunRetrievalExperimentRejectsUnversionedProfile(t *testing.T) {
 	dataset := EvaluationDataset{SchemaVersion: "1", Name: "fixture", Version: "v1", Kind: "test", Source: "local", License: "internal", ReviewStatus: "pending_human_review",
 		Corpus: []EvaluationDocument{{ID: "doc", Text: "answer"}}, Queries: []EvaluationQuery{{ID: "query", Text: "question"}},

@@ -10,9 +10,10 @@
 | `server/internal/service` | 基础能力和闲鱼业务 |
 | `server/internal/model` | 持久化模型与 API 契约 |
 | `server/internal/agent` | Agent、MCP、Tool、统一资源目录和轨迹 |
-| `server/internal/rag` | 与闲鱼业务解耦的知识、VectorStore、检索 Profile 和评估契约 |
+| `server/internal/rag` | 与闲鱼业务解耦的知识、检索算法、Profile、评估契约及其业务持久化实现 |
 | `server/internal/xianyu` | 闲鱼协议、连接和 Tool 适配 |
-| `server/internal/infra` | PostgreSQL、RabbitMQ、日志、邮件和 HTTP 运行设施 |
+| `server/internal/infra` | PostgreSQL、RabbitMQ、日志、邮件和 HTTP 运行设施；RAG 数据访问实现位于 `rag/store` |
+| `server/internal/worker` | Worker 后台循环、健康服务与进程内任务协调 |
 | `agent-web` | 唯一维护的 Web 前端 |
 | `telegram.bot` | Telegram 连接、来源检索和文件下载执行器 |
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -30,7 +31,7 @@ func TestCustomerReplyTaskAndOutboxAreAtomicAndIdempotent(t *testing.T) {
 	)`).Error)
 	message := model.Message{OwnerID: 7, AccountID: 9, SessionID: "buyer-session", MessageTime: 100, Direction: "inbound", ContentType: 1}
 	message.ID = 11
-	store := NewRAGTaskStore(db)
+	store := ragstore.NewRAGTaskStore(db)
 
 	rollbackErr := errors.New("rollback customer task")
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -83,7 +84,7 @@ func TestCustomerReplyTaskClaimCompletionAndTakeoverCancellation(t *testing.T) {
 		aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL, schema_version INTEGER NOT NULL,
 		routing_key TEXT NOT NULL, payload JSON NOT NULL, trace_context JSON NOT NULL DEFAULT '{}', status TEXT NOT NULL
 	)`).Error)
-	store := NewRAGTaskStore(db)
+	store := ragstore.NewRAGTaskStore(db)
 	trigger := model.Message{OwnerID: 7, AccountID: 9, PNMID: "buyer-message", SessionID: "buyer-session", ContentType: 1,
 		Content: "商品有什么特点？", SenderUserID: "buyer", Direction: "inbound", MessageTime: 100}
 	require.NoError(t, db.Create(&trigger).Error)
@@ -136,46 +137,11 @@ func TestCustomerReplyTaskClaimCompletionAndTakeoverCancellation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestCustomerReplyResultRequiresEvidenceBeforeReady(t *testing.T) {
-	tests := []struct {
-		name             string
-		result           RAGRetrievalResult
-		wantStatus       string
-		wantAnswerStatus string
-		wantAnswer       string
-	}{
-		{
-			name:       "grounded answer",
-			result:     RAGRetrievalResult{AnswerStatus: "generated", Answer: "已核验建议", Evidence: []rag.Evidence{{ChunkID: "chunk-1"}}},
-			wantStatus: model.CustomerReplyTaskReady, wantAnswerStatus: "generated", wantAnswer: "已核验建议",
-		},
-		{
-			name:       "generated answer without evidence",
-			result:     RAGRetrievalResult{AnswerStatus: "generated", Answer: "无来源建议"},
-			wantStatus: model.CustomerReplyTaskNeedsHuman, wantAnswerStatus: "insufficient_evidence",
-		},
-		{
-			name:       "non-generated answer",
-			result:     RAGRetrievalResult{AnswerStatus: "unavailable", Answer: "部分文本", Evidence: []rag.Evidence{{ChunkID: "chunk-1"}}},
-			wantStatus: model.CustomerReplyTaskNeedsHuman, wantAnswerStatus: "unavailable",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			status, result := prepareCustomerReplyResult(test.result)
-			require.Equal(t, test.wantStatus, status)
-			require.Equal(t, test.wantAnswerStatus, result.AnswerStatus)
-			require.Equal(t, test.wantAnswer, result.Answer)
-		})
-	}
-}
-
 func TestClaimCustomerReplyTaskRecoversExpiredLeaseAtAttemptLimit(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.CustomerReplyTask{}))
-	store := NewRAGTaskStore(db)
+	store := ragstore.NewRAGTaskStore(db)
 	baseTime := time.Now().Add(-time.Hour).UTC()
 
 	for _, testCase := range []struct {

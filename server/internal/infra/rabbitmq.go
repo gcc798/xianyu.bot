@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,46 +13,6 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
-)
-
-const (
-	// RAGTaskExchange 是全部 RAG 异步任务进入的持久 Topic Exchange。
-	RAGTaskExchange = "xianyu.rag.tasks"
-	// RAGRetryExchange 将失败消息路由到不同 TTL 的重试队列。
-	RAGRetryExchange = "xianyu.rag.retry"
-	// RAGDeadExchange 收集明确不可重试或超过重试上限的消息。
-	RAGDeadExchange = "xianyu.rag.dead"
-
-	// RAGBuildQueue 是文档构建 Worker 的主队列。
-	RAGBuildQueue = "xianyu.rag.build"
-	// RAGBuildRoutingKey 是文档构建事件的稳定路由键。
-	RAGBuildRoutingKey = "rag.build"
-	// RAGBuildDeadRoutingKey 是构建任务死信的路由键。
-	RAGBuildDeadRoutingKey = "rag.build.dead"
-	// RAGCustomerReplyQueue 是客服建议 Worker 的主队列。
-	RAGCustomerReplyQueue = "xianyu.rag.customer.reply"
-	// RAGCustomerReplyRoutingKey 是客服建议任务的稳定路由键。
-	RAGCustomerReplyRoutingKey = "rag.customer.reply"
-	// RAGCustomerReplyDeadRoutingKey 是无法处理的客服任务死信路由键。
-	RAGCustomerReplyDeadRoutingKey = "rag.customer.reply.dead"
-	// RAGCustomerReplyRetryRoutingKey 选择客服任务短退避队列。
-	RAGCustomerReplyRetryRoutingKey = "rag.customer.reply.retry.short"
-
-	// RAGRetryShortRoutingKey 选择短退避队列。
-	RAGRetryShortRoutingKey = "rag.build.retry.short"
-	// RAGRetryMediumRoutingKey 选择中退避队列。
-	RAGRetryMediumRoutingKey = "rag.build.retry.medium"
-	// RAGRetryLongRoutingKey 选择长退避队列。
-	RAGRetryLongRoutingKey = "rag.build.retry.long"
-)
-
-const (
-	ragBuildRetryShortQueue    = "xianyu.rag.build.retry.short"
-	ragBuildRetryMediumQueue   = "xianyu.rag.build.retry.medium"
-	ragBuildRetryLongQueue     = "xianyu.rag.build.retry.long"
-	ragBuildDeadQueue          = "xianyu.rag.build.dead"
-	ragCustomerReplyDeadQueue  = "xianyu.rag.customer.reply.dead"
-	ragCustomerReplyRetryQueue = "xianyu.rag.customer.reply.retry.short"
 )
 
 // RabbitMQ 持有发布专用连接和启用 Confirm 的 Channel。
@@ -73,15 +32,43 @@ type RabbitMQ struct {
 type RabbitTaskMessage struct {
 	ID         string // ID 是 Outbox ID 等稳定幂等标识。
 	Type       string // Type 是带版本的事件类型。
+	Exchange   string // Exchange 由业务模块按任务路由规则提供。
 	RoutingKey string // RoutingKey 选择主队列或某档重试队列。
 	Body       []byte // Body 只包含任务定位字段，不得承载凭据或完整原文。
 }
 
 // RabbitQueueStats 保存运维采集所需的非敏感队列深度和消费者数量。
 type RabbitQueueStats struct {
-	Name      string // Name 是固定声明的 RAG 队列名。
+	Name      string // Name 是队列名。
 	Messages  int    // Messages 是等待或未确认的消息数。
 	Consumers int    // Consumers 是当前队列消费者数。
+}
+
+// ExchangeDeclaration 描述由业务模块选择的 AMQP Exchange。
+type ExchangeDeclaration struct {
+	Name string
+	Kind string
+}
+
+// QueueDeclaration 描述队列耐久性及死信、TTL 等 Broker 参数。
+type QueueDeclaration struct {
+	Name      string
+	Durable   bool
+	Arguments amqp.Table
+}
+
+// QueueBinding 将队列与 Exchange 上的路由键绑定。
+type QueueBinding struct {
+	Queue      string
+	Exchange   string
+	RoutingKey string
+}
+
+// Topology 包含调用模块要求声明的通用 AMQP Exchange、队列和绑定。
+type Topology struct {
+	Exchanges []ExchangeDeclaration
+	Queues    []QueueDeclaration
+	Bindings  []QueueBinding
 }
 
 // RabbitDelivery 是需要由 Worker 显式 Ack 或 Reject 的 AMQP 投递。
@@ -128,112 +115,47 @@ func OpenRabbitMQ(settings config.RabbitMQ) (*RabbitMQ, error) {
 	return broker, nil
 }
 
-// DeclareRAGTopology 幂等声明构建主队列、三级 TTL 重试队列和死信队列。
-func (b *RabbitMQ) DeclareRAGTopology(settings config.RabbitMQ) error {
+// DeclareTopology idempotently declares exchanges, queues, and bindings supplied by the owning module.
+func (b *RabbitMQ) DeclareTopology(topology Topology) error {
 	if b == nil || b.publisher == nil {
 		return errors.New("RabbitMQ 发布 Channel 未初始化")
 	}
-	if err := validateRetryTTL(settings); err != nil {
-		return err
-	}
-
 	b.publishMu.Lock()
 	defer b.publishMu.Unlock()
-
-	for _, exchange := range []struct {
-		name string
-		kind string
-	}{
-		{name: RAGTaskExchange, kind: "topic"},
-		{name: RAGRetryExchange, kind: "direct"},
-		{name: RAGDeadExchange, kind: "direct"},
-	} {
-		if err := b.publisher.ExchangeDeclare(exchange.name, exchange.kind, true, false, false, false, nil); err != nil {
-			return fmt.Errorf("声明 RabbitMQ Exchange %s: %w", exchange.name, err)
+	for _, exchange := range topology.Exchanges {
+		if strings.TrimSpace(exchange.Name) == "" || strings.TrimSpace(exchange.Kind) == "" {
+			return errors.New("RabbitMQ Exchange 声明缺少名称或类型")
+		}
+		if err := b.publisher.ExchangeDeclare(exchange.Name, exchange.Kind, true, false, false, false, nil); err != nil {
+			return fmt.Errorf("声明 RabbitMQ Exchange %s: %w", exchange.Name, err)
 		}
 	}
-
-	mainArgs := amqp.Table{
-		"x-dead-letter-exchange":    RAGDeadExchange,
-		"x-dead-letter-routing-key": RAGBuildDeadRoutingKey,
-	}
-	if _, err := b.publisher.QueueDeclare(RAGBuildQueue, true, false, false, false, mainArgs); err != nil {
-		return fmt.Errorf("声明 RAG 构建主队列: %w", err)
-	}
-	if err := b.publisher.QueueBind(RAGBuildQueue, RAGBuildRoutingKey, RAGTaskExchange, false, nil); err != nil {
-		return fmt.Errorf("绑定 RAG 构建主队列: %w", err)
-	}
-	customerReplyArgs := amqp.Table{
-		"x-dead-letter-exchange":    RAGDeadExchange,
-		"x-dead-letter-routing-key": RAGCustomerReplyDeadRoutingKey,
-	}
-	if _, err := b.publisher.QueueDeclare(RAGCustomerReplyQueue, true, false, false, false, customerReplyArgs); err != nil {
-		return fmt.Errorf("声明客服建议主队列: %w", err)
-	}
-	if err := b.publisher.QueueBind(RAGCustomerReplyQueue, RAGCustomerReplyRoutingKey, RAGTaskExchange, false, nil); err != nil {
-		return fmt.Errorf("绑定客服建议主队列: %w", err)
-	}
-	customerReplyRetryArgs := amqp.Table{
-		"x-message-ttl":             int64(settings.RetryShortTTLSeconds) * int64(time.Second/time.Millisecond),
-		"x-dead-letter-exchange":    RAGTaskExchange,
-		"x-dead-letter-routing-key": RAGCustomerReplyRoutingKey,
-	}
-	if _, err := b.publisher.QueueDeclare(ragCustomerReplyRetryQueue, true, false, false, false, customerReplyRetryArgs); err != nil {
-		return fmt.Errorf("声明客服建议重试队列: %w", err)
-	}
-	if err := b.publisher.QueueBind(ragCustomerReplyRetryQueue, RAGCustomerReplyRetryRoutingKey, RAGRetryExchange, false, nil); err != nil {
-		return fmt.Errorf("绑定客服建议重试队列: %w", err)
-	}
-
-	retries := []struct {
-		queue      string
-		routingKey string
-		ttlSeconds int
-	}{
-		{queue: ragBuildRetryShortQueue, routingKey: RAGRetryShortRoutingKey, ttlSeconds: settings.RetryShortTTLSeconds},
-		{queue: ragBuildRetryMediumQueue, routingKey: RAGRetryMediumRoutingKey, ttlSeconds: settings.RetryMediumTTLSeconds},
-		{queue: ragBuildRetryLongQueue, routingKey: RAGRetryLongRoutingKey, ttlSeconds: settings.RetryLongTTLSeconds},
-	}
-	for _, retry := range retries {
-		args := amqp.Table{
-			"x-message-ttl":             int64(retry.ttlSeconds) * int64(time.Second/time.Millisecond),
-			"x-dead-letter-exchange":    RAGTaskExchange,
-			"x-dead-letter-routing-key": RAGBuildRoutingKey,
+	for _, queue := range topology.Queues {
+		if strings.TrimSpace(queue.Name) == "" {
+			return errors.New("RabbitMQ 队列声明缺少名称")
 		}
-		if _, err := b.publisher.QueueDeclare(retry.queue, true, false, false, false, args); err != nil {
-			return fmt.Errorf("声明 RAG 重试队列 %s: %w", retry.queue, err)
-		}
-		if err := b.publisher.QueueBind(retry.queue, retry.routingKey, RAGRetryExchange, false, nil); err != nil {
-			return fmt.Errorf("绑定 RAG 重试队列 %s: %w", retry.queue, err)
+		if _, err := b.publisher.QueueDeclare(queue.Name, queue.Durable, false, false, false, queue.Arguments); err != nil {
+			return fmt.Errorf("声明 RabbitMQ 队列 %s: %w", queue.Name, err)
 		}
 	}
-
-	if _, err := b.publisher.QueueDeclare(ragBuildDeadQueue, true, false, false, false, nil); err != nil {
-		return fmt.Errorf("声明 RAG 构建死信队列: %w", err)
-	}
-	if err := b.publisher.QueueBind(ragBuildDeadQueue, RAGBuildDeadRoutingKey, RAGDeadExchange, false, nil); err != nil {
-		return fmt.Errorf("绑定 RAG 构建死信队列: %w", err)
-	}
-	if _, err := b.publisher.QueueDeclare(ragCustomerReplyDeadQueue, true, false, false, false, nil); err != nil {
-		return fmt.Errorf("声明客服建议死信队列: %w", err)
-	}
-	if err := b.publisher.QueueBind(ragCustomerReplyDeadQueue, RAGCustomerReplyDeadRoutingKey, RAGDeadExchange, false, nil); err != nil {
-		return fmt.Errorf("绑定客服建议死信队列: %w", err)
+	for _, binding := range topology.Bindings {
+		if strings.TrimSpace(binding.Queue) == "" || strings.TrimSpace(binding.Exchange) == "" || strings.TrimSpace(binding.RoutingKey) == "" {
+			return errors.New("RabbitMQ 队列绑定缺少队列、Exchange 或路由键")
+		}
+		if err := b.publisher.QueueBind(binding.Queue, binding.RoutingKey, binding.Exchange, false, nil); err != nil {
+			return fmt.Errorf("绑定 RabbitMQ 队列 %s: %w", binding.Queue, err)
+		}
 	}
 	return nil
 }
 
-// RAGQueueStats 读取全部固定 RAG 队列状态；任一队列不可检查时整次采集失败。
-func (b *RabbitMQ) RAGQueueStats() ([]RabbitQueueStats, error) {
+// QueueStats 读取调用方指定队列的深度和消费者数。
+func (b *RabbitMQ) QueueStats(queueNames []string) ([]RabbitQueueStats, error) {
 	if b == nil || b.publisher == nil {
 		return nil, errors.New("RabbitMQ 发布 Channel 未初始化")
 	}
 	b.publishMu.Lock()
 	defer b.publishMu.Unlock()
-	queueNames := []string{
-		RAGBuildQueue, ragBuildRetryShortQueue, ragBuildRetryMediumQueue, ragBuildRetryLongQueue, ragBuildDeadQueue,
-		RAGCustomerReplyQueue, ragCustomerReplyRetryQueue, ragCustomerReplyDeadQueue,
-	}
 	stats := make([]RabbitQueueStats, 0, len(queueNames))
 	for _, name := range queueNames {
 		queue, err := b.publisher.QueueInspect(name)
@@ -245,19 +167,42 @@ func (b *RabbitMQ) RAGQueueStats() ([]RabbitQueueStats, error) {
 	return stats, nil
 }
 
+// PurgeQueue 为运维维护清空指定队列中的就绪消息。
+func (b *RabbitMQ) PurgeQueue(name string) error {
+	if b == nil || b.publisher == nil || strings.TrimSpace(name) == "" {
+		return errors.New("RabbitMQ queue purge requires an initialized publisher and queue name")
+	}
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
+	_, err := b.publisher.QueuePurge(name, false)
+	if err != nil {
+		return fmt.Errorf("清空 RabbitMQ 队列 %s: %w", name, err)
+	}
+	return nil
+}
+
+// InspectQueue 查询指定队列的消息深度和消费者数。
+func (b *RabbitMQ) InspectQueue(name string) (RabbitQueueStats, error) {
+	if b == nil || b.publisher == nil || strings.TrimSpace(name) == "" {
+		return RabbitQueueStats{}, errors.New("RabbitMQ queue inspection requires an initialized publisher and queue name")
+	}
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
+	queue, err := b.publisher.QueueInspect(name)
+	if err != nil {
+		return RabbitQueueStats{}, fmt.Errorf("检查 RabbitMQ 队列 %s: %w", name, err)
+	}
+	return RabbitQueueStats{Name: queue.Name, Messages: queue.Messages, Consumers: queue.Consumers}, nil
+}
+
 // PublishTask 发布持久任务并等待 Broker Confirm；未确认时调用方必须保留 Outbox 待重试状态。
 func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) error {
 	if b == nil || b.publisher == nil {
 		return errors.New("RabbitMQ 发布 Channel 未初始化")
 	}
-	if strings.TrimSpace(message.ID) == "" || strings.TrimSpace(message.Type) == "" || strings.TrimSpace(message.RoutingKey) == "" {
-		return errors.New("RabbitMQ 任务消息缺少 ID、类型或路由键")
-	}
-	if !slices.Contains([]string{
-		RAGBuildRoutingKey, RAGRetryShortRoutingKey, RAGRetryMediumRoutingKey, RAGRetryLongRoutingKey,
-		RAGBuildDeadRoutingKey, RAGCustomerReplyRoutingKey, RAGCustomerReplyDeadRoutingKey, RAGCustomerReplyRetryRoutingKey,
-	}, message.RoutingKey) {
-		return fmt.Errorf("RabbitMQ 不支持任务路由键: %s", message.RoutingKey)
+	if strings.TrimSpace(message.ID) == "" || strings.TrimSpace(message.Type) == "" ||
+		strings.TrimSpace(message.Exchange) == "" || strings.TrimSpace(message.RoutingKey) == "" {
+		return errors.New("RabbitMQ 任务消息缺少 ID、类型、Exchange 或路由键")
 	}
 	if len(message.Body) == 0 {
 		return errors.New("RabbitMQ 任务消息正文不能为空")
@@ -268,15 +213,9 @@ func (b *RabbitMQ) PublishTask(ctx context.Context, message RabbitTaskMessage) e
 
 	publishCtx, cancel := context.WithTimeout(ctx, b.publishTimeout)
 	defer cancel()
-	exchange := RAGTaskExchange
-	if strings.HasPrefix(message.RoutingKey, "rag.build.retry.") || message.RoutingKey == RAGCustomerReplyRetryRoutingKey {
-		exchange = RAGRetryExchange
-	} else if strings.HasSuffix(message.RoutingKey, ".dead") {
-		exchange = RAGDeadExchange
-	}
 	confirmation, err := b.publisher.PublishWithDeferredConfirmWithContext(
 		publishCtx,
-		exchange,
+		message.Exchange,
 		message.RoutingKey,
 		true,
 		false,
@@ -319,7 +258,8 @@ func injectTraceHeaders(ctx context.Context) amqp.Table {
 	return headers
 }
 
-func extractTraceContext(ctx context.Context, headers amqp.Table) context.Context {
+// ExtractTraceContext restores W3C trace metadata from a generic AMQP delivery.
+func ExtractTraceContext(ctx context.Context, headers amqp.Table) context.Context {
 	carrier := propagation.MapCarrier{}
 	for key, value := range headers {
 		if text, ok := value.(string); ok {
@@ -329,17 +269,8 @@ func extractTraceContext(ctx context.Context, headers amqp.Table) context.Contex
 	return otel.GetTextMapPropagator().Extract(ctx, carrier)
 }
 
-// OpenBuildConsumer 创建使用独立连接、固定 Prefetch 和手动 Ack 的构建任务 Consumer。
-func (b *RabbitMQ) OpenBuildConsumer(ctx context.Context, consumerName string) (*RabbitConsumer, error) {
-	return b.openConsumer(ctx, consumerName, RAGBuildQueue, "xianyu-rag-build-consumer")
-}
-
-// OpenCustomerReplyConsumer 创建客服建议队列的独立手动确认 Consumer。
-func (b *RabbitMQ) OpenCustomerReplyConsumer(ctx context.Context, consumerName string) (*RabbitConsumer, error) {
-	return b.openConsumer(ctx, consumerName, RAGCustomerReplyQueue, "xianyu-rag-customer-reply-consumer")
-}
-
-func (b *RabbitMQ) openConsumer(ctx context.Context, consumerName, queueName, connectionName string) (*RabbitConsumer, error) {
+// OpenConsumer 为调用方指定的队列创建独立连接和手动 Ack Consumer。
+func (b *RabbitMQ) OpenConsumer(ctx context.Context, queueName, consumerName, connectionName string) (*RabbitConsumer, error) {
 	if b == nil || strings.TrimSpace(b.url) == "" {
 		return nil, errors.New("RabbitMQ 消费连接配置为空")
 	}
@@ -440,16 +371,6 @@ func validateRabbitMQSettings(settings config.RabbitMQ) error {
 	}
 	if settings.PublishTimeoutSeconds <= 0 {
 		return errors.New("RabbitMQ 发布确认超时必须大于零")
-	}
-	return validateRetryTTL(settings)
-}
-
-func validateRetryTTL(settings config.RabbitMQ) error {
-	if settings.RetryShortTTLSeconds <= 0 || settings.RetryMediumTTLSeconds <= 0 || settings.RetryLongTTLSeconds <= 0 {
-		return errors.New("RabbitMQ 重试 TTL 必须大于零")
-	}
-	if settings.RetryShortTTLSeconds >= settings.RetryMediumTTLSeconds || settings.RetryMediumTTLSeconds >= settings.RetryLongTTLSeconds {
-		return errors.New("RabbitMQ 重试 TTL 必须按短、中、长递增")
 	}
 	return nil
 }

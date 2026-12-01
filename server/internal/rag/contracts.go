@@ -14,6 +14,35 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+const (
+	// RAGTaskExchange 是 RAG 任务的持久 Topic Exchange。
+	RAGTaskExchange = "xianyu.rag.tasks"
+	// RAGRetryExchange 将 RAG 失败任务路由到 TTL 重试队列。
+	RAGRetryExchange = "xianyu.rag.retry"
+	// RAGDeadExchange 收集不可重试或耗尽重试次数的任务。
+	RAGDeadExchange = "xianyu.rag.dead"
+	// RAGBuildQueue 是文档构建任务主队列。
+	RAGBuildQueue = "xianyu.rag.build"
+	// RAGBuildRoutingKey 是文档构建任务路由键。
+	RAGBuildRoutingKey = "rag.build"
+	// RAGBuildDeadRoutingKey 是文档构建死信路由键。
+	RAGBuildDeadRoutingKey = "rag.build.dead"
+	// RAGCustomerReplyQueue 是客服建议任务主队列。
+	RAGCustomerReplyQueue = "xianyu.rag.customer.reply"
+	// RAGCustomerReplyRoutingKey 是客服建议任务路由键。
+	RAGCustomerReplyRoutingKey = "rag.customer.reply"
+	// RAGCustomerReplyDeadRoutingKey 是客服建议死信路由键。
+	RAGCustomerReplyDeadRoutingKey = "rag.customer.reply.dead"
+	// RAGCustomerReplyRetryRoutingKey 选择客服任务短退避队列。
+	RAGCustomerReplyRetryRoutingKey = "rag.customer.reply.retry.short"
+	// RAGRetryShortRoutingKey 选择短退避队列。
+	RAGRetryShortRoutingKey = "rag.build.retry.short"
+	// RAGRetryMediumRoutingKey 选择中退避队列。
+	RAGRetryMediumRoutingKey = "rag.build.retry.medium"
+	// RAGRetryLongRoutingKey 选择长退避队列。
+	RAGRetryLongRoutingKey = "rag.build.retry.long"
+)
+
 var (
 	// ErrInvalidRequest 表示调用参数或授权范围无效，重试相同请求不会成功。
 	ErrInvalidRequest = errors.New("RAG 请求无效")

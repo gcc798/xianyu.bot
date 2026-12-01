@@ -8,14 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/infra"
-	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	"github.com/gcc798/xianyu.bot/internal/rag/evaluation"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 )
 
 type evaluationOptions struct {
@@ -59,10 +59,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	documentIDs, err := resolveDatabaseDocumentIDs(dataset)
-	if err != nil {
-		return err
-	}
 	settings, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("加载服务配置: %w", err)
@@ -78,54 +74,29 @@ func run() error {
 	defer sqlDB.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
+	if err := evaluation.ValidateRetrievalIdentity(ctx, db, options.ownerID, options.accountID, dataset); err != nil {
+		return err
+	}
 	store, closeStore, err := infra.OpenVectorStore(ctx, settings.Vector, db)
 	if err != nil {
 		return err
 	}
 	defer closeStore(context.Background())
-	retrieval, err := infra.NewRAGRetrievalService(db, store, settings.Embedding)
+	embedder, err := infra.NewEmbeddingClient(settings.Embedding)
 	if err != nil {
 		return err
 	}
-	profileStore := infra.NewRAGRetrievalProfileStore(db)
-	profileIDs := strings.Split(options.profiles, ",")
-	profiles := make([]rag.ExperimentProfile, 0, len(profileIDs))
-	for _, profileID := range profileIDs {
-		profile, err := profileStore.Resolve(ctx, strings.TrimSpace(profileID))
-		if err != nil {
-			return err
-		}
-		profiles = append(profiles, rag.ExperimentProfile{ID: profile.ID, Version: profile.Version})
-	}
-	requestOwnerID, requestAccountID, requestProductID := options.ownerID, options.accountID, options.productID
-	report, err := rag.RunRetrievalExperiment(ctx, dataset, profiles, []int{1, 3, 5, 10}, func(ctx context.Context, profile rag.ExperimentProfile, query rag.EvaluationQuery) ([]rag.RankedDocument, error) {
-		result, err := retrieval.RankForEvaluation(ctx, infra.RAGRetrievalRequest{
-			OwnerID: requestOwnerID, AccountID: requestAccountID, ProductID: requestProductID,
-			Query: query.Text, TopK: options.topK, TokenBudget: options.tokenBudget, ProfileID: profile.ID,
-		})
-		if err != nil {
-			return nil, err
-		}
-		ranking := make([]rag.RankedDocument, 0, len(result.Evidence))
-		for _, evidence := range result.Evidence {
-			ranking = append(ranking, rag.RankedDocument{DocumentID: fmt.Sprintf("%d", evidence.Source.DocumentID), Score: evidence.Score})
-		}
-		return ranking, nil
-	})
+	retrieval, err := ragretrieval.NewRAGRetrievalService(db, store, settings.Embedding, embedder)
 	if err != nil {
 		return err
 	}
-	// Keep this import-use check close to the evaluation identity so reports never masquerade as reviewed production data.
-	var account model.Account
-	if err := db.WithContext(ctx).Where("id = ? AND owner_id = ?", options.accountID, options.ownerID).Take(&account).Error; err != nil {
-		return fmt.Errorf("评估账号不属于指定 owner: %w", err)
-	}
-	var ownedDocumentCount int64
-	if err := db.WithContext(ctx).Table("rag_documents").Where("owner_id = ? AND id IN ?", options.ownerID, documentIDs).Count(&ownedDocumentCount).Error; err != nil {
-		return fmt.Errorf("校验评估语料文档归属: %w", err)
-	}
-	if ownedDocumentCount != int64(len(documentIDs)) {
-		return fmt.Errorf("评估语料包含不属于 owner %d 或不存在的数据库文档 ID", options.ownerID)
+	profileStore := ragstore.NewRAGRetrievalProfileStore(db)
+	report, err := evaluation.RunRetrievalBenchmark(ctx, dataset, evaluation.RetrievalOptions{
+		OwnerID: options.ownerID, AccountID: options.accountID, ProductID: options.productID,
+		TopK: options.topK, TokenBudget: options.tokenBudget, ProfileIDs: options.profiles,
+	}, retrieval, profileStore)
+	if err != nil {
+		return err
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
@@ -139,22 +110,4 @@ func run() error {
 		encoder.SetIndent("", "  ")
 	}
 	return encoder.Encode(report)
-}
-
-func resolveDatabaseDocumentIDs(dataset rag.EvaluationDataset) ([]uint, error) {
-	documentIDs := make([]uint, 0, len(dataset.Corpus))
-	seen := make(map[uint]struct{}, len(dataset.Corpus))
-	for _, document := range dataset.Corpus {
-		id, err := strconv.ParseUint(document.ID, 10, 64)
-		if err != nil || id == 0 || uint64(uint(id)) != id {
-			return nil, fmt.Errorf("语料 ID %q 必须是数据库 rag_documents.id；评估结果不会自动推测 ID 映射", document.ID)
-		}
-		databaseID := uint(id)
-		if _, exists := seen[databaseID]; exists {
-			return nil, fmt.Errorf("评估语料重复数据库文档 ID %d", databaseID)
-		}
-		seen[databaseID] = struct{}{}
-		documentIDs = append(documentIDs, databaseID)
-	}
-	return documentIDs, nil
 }

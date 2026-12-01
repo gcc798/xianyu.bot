@@ -56,7 +56,8 @@ func encodeTraceContext(ctx context.Context) ([]byte, error) {
 	return payload, nil
 }
 
-func extractOutboxTraceContext(ctx context.Context, payload []byte) context.Context {
+// ExtractOutboxTraceContext restores the W3C trace fields persisted with an Outbox event.
+func ExtractOutboxTraceContext(ctx context.Context, payload []byte) context.Context {
 	var carrier propagation.MapCarrier
 	if len(payload) == 0 || json.Unmarshal(payload, &carrier) != nil {
 		return ctx

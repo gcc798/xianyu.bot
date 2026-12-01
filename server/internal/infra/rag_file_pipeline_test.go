@@ -17,6 +17,8 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/config"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragcleanup "github.com/gcc798/xianyu.bot/internal/rag/cleanup"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/require"
@@ -49,12 +51,12 @@ func TestRAGFileBuildPipeline(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "RAG file pipeline integration", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	knowledge, err := NewRAGKnowledgeStore(db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "File pipeline test", "integration", false)
+	knowledge, err := testRAGKnowledgeStore(t, db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "File pipeline test", "integration", false)
 	require.NoError(t, err)
 
-	objectStore := ragObjectStoreFromEnv()
+	objectStore, _ := testRAGObjectStore(t)
 	require.NotNil(t, objectStore)
-	var builds []RAGTextBuild
+	var builds []ragstore.RAGTextBuild
 	vectorStore := NewPGVectorStore(db)
 	t.Cleanup(func() {
 		for _, build := range builds {
@@ -98,7 +100,7 @@ func TestRAGFileBuildPipeline(t *testing.T) {
 	t.Cleanup(embeddingServer.Close)
 
 	content := ragTestDOCX(t)
-	store := NewRAGKnowledgeStore(db)
+	store := testRAGKnowledgeStore(t, db)
 	contentType := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	first, err := store.CreateFileBuild(t.Context(), ownerID, knowledge.ID, false, "return-policy.docx", contentType, content, pgVectorProvider, "test-embedding", 3)
 	require.NoError(t, err)
@@ -117,11 +119,11 @@ func TestRAGFileBuildPipeline(t *testing.T) {
 	}
 	require.Equal(t, 1, objectCount, "重复上传留下的临时对象必须清理")
 
-	taskStore := NewRAGTaskStore(db)
+	taskStore := ragstore.NewRAGTaskStore(db)
 	claim, err := taskStore.ClaimBuildTask(t.Context(), first.Task.ID, first.Task.DocumentVersionID, "file-pipeline-test-worker", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, rag.BuildTaskClaimed, claim.State)
-	pipeline, err := NewRAGBuildPipeline(db, vectorStore, taskStore, config.Embedding{
+	pipeline, err := testRAGBuildPipeline(t, db, vectorStore, taskStore, config.Embedding{
 		BaseURL: embeddingServer.URL, Model: "test-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
 	})
 	require.NoError(t, err)
@@ -156,7 +158,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, MigratePostgres(t.Context(), db))
 
-	objectStore := ragObjectStoreFromEnv()
+	objectStore, _ := testRAGObjectStore(t)
 	require.NotNil(t, objectStore)
 	bucket := "ragcleanup" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
 	require.NoError(t, objectStore.MakeBucket(t.Context(), bucket, minio.MakeBucketOptions{}))
@@ -175,7 +177,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 	require.NoError(t, err)
 	version := model.RAGDocumentVersion{
 		DocumentID: document.ID, KnowledgeBaseID: knowledge.ID, OwnerID: ownerID,
-		ContentSHA256: ragDocumentDigest([]byte("private test content")), ContentType: "application/pdf",
+		ContentSHA256: testRAGDocumentDigest([]byte("private test content")), ContentType: "application/pdf",
 		ObjectKey: objectKey, Status: "built", CreatedAt: olderThanRetention,
 	}
 	require.NoError(t, db.Create(&version).Error)
@@ -188,7 +190,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 		_ = db.Unscoped().Delete(&knowledge).Error
 	})
 
-	deletedIndexes, deletedObjects, err := CleanupRAGArtifactsOnce(t.Context(), db, vectorStore, objectStore, "missing-"+bucket, time.Hour)
+	deletedIndexes, deletedObjects, err := ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, objectStore, "missing-"+bucket, pgVectorProvider, time.Hour)
 	require.Error(t, err, "RustFS 删除失败必须保留版本元数据以便下轮重试")
 	require.Zero(t, deletedIndexes)
 	require.Zero(t, deletedObjects)
@@ -196,7 +198,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 	require.NoError(t, db.Model(&model.RAGDocumentVersion{}).Where("id = ?", version.ID).Count(&retainedVersionCount).Error)
 	require.EqualValues(t, 1, retainedVersionCount)
 
-	deletedIndexes, deletedObjects, err = CleanupRAGArtifactsOnce(t.Context(), db, vectorStore, objectStore, bucket, time.Hour)
+	deletedIndexes, deletedObjects, err = ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, objectStore, bucket, pgVectorProvider, time.Hour)
 	require.NoError(t, err)
 	require.Zero(t, deletedIndexes)
 	require.Equal(t, 1, deletedObjects)

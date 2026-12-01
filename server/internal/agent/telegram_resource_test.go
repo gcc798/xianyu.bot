@@ -21,7 +21,7 @@ func TestTelegramResourceTaskOwnershipAndCancellation(t *testing.T) {
 		TelegramID: 100, Name: "公开群", DialogType: "group", IsGroup: true, Status: "normal",
 		ResourceComplianceStatus: "allowed",
 	}).Error)
-	resources := NewResourceCatalog(db, nil, nil)
+	resources := NewResourceCatalog(db, nil, nil, nil, "")
 
 	task, err := resources.CreateTelegramTask(t.Context(), 7, xyRequest.CreateTelegramResourceTask{
 		Keyword: "资料", FileTypes: []string{"PDF", "pdf"}, SourceMode: "manual", SourceDialogIDs: []uint{1, 1}, MaxDownloads: 4,
@@ -63,7 +63,7 @@ func TestCreateTelegramResourceTaskRejectsInvalidInput(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.TelegramDialog{}, &model.TelegramResourceTask{}))
-	resources := NewResourceCatalog(db, nil, nil)
+	resources := NewResourceCatalog(db, nil, nil, nil, "")
 
 	_, err = resources.CreateTelegramTask(t.Context(), 7, xyRequest.CreateTelegramResourceTask{
 		Keyword: "资料", SourceMode: "unknown", MaxDownloads: 1,

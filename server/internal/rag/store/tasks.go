@@ -1,4 +1,4 @@
-package infra
+package store
 
 import (
 	"context"
@@ -11,9 +11,23 @@ import (
 
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func encodeTraceContext(ctx context.Context) ([]byte, error) {
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	traceHeaders := propagation.MapCarrier{}
+	for key, value := range carrier {
+		if key == "traceparent" || key == "tracestate" {
+			traceHeaders[key] = value
+		}
+	}
+	return json.Marshal(traceHeaders)
+}
 
 const (
 	outboxPending    = "pending"
@@ -24,6 +38,14 @@ const (
 // RAGTaskStore 持久化构建任务、租约和 Transactional Outbox。
 type RAGTaskStore struct {
 	db *gorm.DB // db 是 PostgreSQL 事实库，任务和 Outbox 必须共享同一事务。
+}
+
+// DB 返回任务存储使用的数据库连接，供 Worker 在同一业务边界内执行附加状态检查。
+func (s *RAGTaskStore) DB() *gorm.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
 }
 
 // NewRAGTaskStore 创建使用现有 PostgreSQL 连接池的任务存储。
@@ -111,7 +133,7 @@ func createBuildTaskInTransaction(ctx context.Context, tx *gorm.DB, request rag.
 			routing_key, payload, trace_context, status
 		) VALUES (?, 'build_task', ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)`,
 		outboxKey, strconv.FormatInt(task.ID, 10), rag.BuildTaskEventV1, rag.BuildTaskSchemaV1,
-		RAGBuildRoutingKey, string(payload), string(traceContext), outboxPending,
+		rag.RAGBuildRoutingKey, string(payload), string(traceContext), outboxPending,
 	)
 	if result.Error != nil {
 		return rag.BuildTask{}, false, fmt.Errorf("创建 RAG Outbox: %w", result.Error)
@@ -215,7 +237,7 @@ func (s *RAGTaskStore) CreateCustomerReplyTaskInTransaction(ctx context.Context,
 		) VALUES (?, 'customer_reply_task', ?, ?, ?, ?, ` + payloadPlaceholder + `, ` + tracePlaceholder + `, ?)`
 	if err := tx.Exec(outboxQuery,
 		outboxKey, strconv.FormatUint(uint64(task.ID), 10), rag.CustomerReplyTaskEventV1,
-		rag.CustomerReplyTaskSchemaV1, RAGCustomerReplyRoutingKey, string(payload), string(traceContext), outboxPending,
+		rag.CustomerReplyTaskSchemaV1, rag.RAGCustomerReplyRoutingKey, string(payload), string(traceContext), outboxPending,
 	).Error; err != nil {
 		return model.CustomerReplyTask{}, false, fmt.Errorf("创建客服任务 Outbox: %w", err)
 	}

@@ -21,6 +21,9 @@ import (
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/model/request"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	ragbuild "github.com/gcc798/xianyu.bot/internal/rag/build"
+	ragretrieval "github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"github.com/gcc798/xianyu.bot/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -73,7 +76,9 @@ func TestRAGRetrievalProfileCreationIsAdminOnlyAndImmutable(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:rag-profile-api?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.RAGRetrievalProfile{}))
-	api := NewRAGKnowledgeAPI(service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{}))
+	knowledge, err := service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{})
+	require.NoError(t, err)
+	api := NewRAGKnowledgeAPI(knowledge)
 	gin.SetMode(gin.TestMode)
 
 	call := func(authorityID uint, body string, create bool) *httptest.ResponseRecorder {
@@ -120,7 +125,8 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 	ownerID := uint(time.Now().UnixNano() % 1_000_000_000)
 	account := model.Account{OwnerID: ownerID, Label: "RAG API/tool contract", Status: "unconfigured", Enabled: true}
 	require.NoError(t, db.Create(&account).Error)
-	kb, err := infra.NewRAGKnowledgeStore(db).CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "API/tool contract", "integration", false)
+	knowledgeStore := ragstore.NewRAGKnowledgeStore(db, nil, "")
+	kb, err := knowledgeStore.CreateKnowledgeBase(t.Context(), ownerID, "account", &account.ID, "API/tool contract", "integration", false)
 	require.NoError(t, err)
 
 	embeddingServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -140,15 +146,18 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 	}))
 	t.Cleanup(embeddingServer.Close)
 
-	build, err := infra.NewRAGKnowledgeStore(db).CreateTextBuild(
+	build, err := knowledgeStore.CreateTextBuild(
 		t.Context(), ownerID, kb.ID, "faq", "退货期限", "买家签收后七天内可申请退货。", "pgvector", "contract-embedding", 3,
 	)
 	require.NoError(t, err)
 	vectorStore := infra.NewPGVectorStore(db)
-	taskStore := infra.NewRAGTaskStore(db)
-	pipeline, err := infra.NewRAGBuildPipeline(db, vectorStore, taskStore, openaiConfig.Embedding{
+	taskStore := ragstore.NewRAGTaskStore(db)
+	embeddingSettings := openaiConfig.Embedding{
 		BaseURL: embeddingServer.URL, Model: "contract-embedding", Dimensions: 3, BatchSize: 8, TimeoutSeconds: 5,
-	})
+	}
+	embedder, err := infra.NewEmbeddingClient(embeddingSettings)
+	require.NoError(t, err)
+	pipeline, err := ragbuild.NewBuildPipeline(db, vectorStore, taskStore, embeddingSettings, embedder, nil, "", "")
 	require.NoError(t, err)
 	claim, err := taskStore.ClaimBuildTask(t.Context(), build.Task.ID, build.Task.DocumentVersionID, "api-tool-contract-worker", time.Minute)
 	require.NoError(t, err)
@@ -172,11 +181,11 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 		_ = db.Unscoped().Delete(&account).Error
 	})
 
-	knowledge := service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{
+	knowledge, err := service.NewRAGKnowledge(db, service.RAGKnowledgeSettings{
 		Provider: "pgvector", EmbeddingModel: "contract-embedding", Dimensions: 3,
-		VectorStore: vectorStore,
-		Embedding:   openaiConfig.Embedding{BaseURL: embeddingServer.URL, Model: "contract-embedding", Dimensions: 3, TimeoutSeconds: 5},
+		VectorStore: vectorStore, Embedder: embedder, Embedding: embeddingSettings,
 	})
+	require.NoError(t, err)
 	const query = "退货期限"
 	gin.SetMode(gin.TestMode)
 	apiRecorder := httptest.NewRecorder()
@@ -187,7 +196,7 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 	NewRAGKnowledgeAPI(knowledge).Search(apiContext)
 	require.Equal(t, http.StatusOK, apiRecorder.Code)
 	var apiResponse struct {
-		Data infra.RAGRetrievalResult `json:"data"`
+		Data ragretrieval.RAGRetrievalResult `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(apiRecorder.Body.Bytes(), &apiResponse))
 
@@ -195,7 +204,7 @@ func TestRAGAPISearchAndAgentToolShareScopeAndEvidence(t *testing.T) {
 		t.Context(), agenttool.Scope{OwnerID: ownerID}, json.RawMessage(fmt.Sprintf(`{"accountId":%d,"query":%q}`, account.ID, query)),
 	)
 	require.NoError(t, err)
-	var agentResult infra.RAGRetrievalResult
+	var agentResult ragretrieval.RAGRetrievalResult
 	require.NoError(t, json.Unmarshal([]byte(toolResult), &agentResult))
 	require.Equal(t, "ok", apiResponse.Data.Status)
 	require.Equal(t, "hybrid-v1", apiResponse.Data.ProfileID)

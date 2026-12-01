@@ -55,6 +55,11 @@ func TestLoadSensitiveValuesFromEnvironment(t *testing.T) {
 	t.Setenv("XIANYU_EMBEDDING_API_KEY", "test-embedding-key")
 	t.Setenv("XIANYU_EMBEDDING_MODEL", "test-embedding-model")
 	t.Setenv("XIANYU_EMBEDDING_DIMENSIONS", "768")
+	t.Setenv("RUSTFS_ENDPOINT", "http://rustfs:9000")
+	t.Setenv("RUSTFS_ACCESS_KEY", "test-rustfs-access")
+	t.Setenv("RUSTFS_SECRET_KEY", "test-rustfs-secret")
+	t.Setenv("RUSTFS_BUCKET", "test-bucket")
+	t.Setenv("RAG_TIKA_URL", "http://tika:9998")
 
 	settings, err := Load()
 	require.NoError(t, err)
@@ -68,4 +73,9 @@ func TestLoadSensitiveValuesFromEnvironment(t *testing.T) {
 	require.Equal(t, "test-embedding-key", settings.Embedding.APIKey)
 	require.Equal(t, "test-embedding-model", settings.Embedding.Model)
 	require.Equal(t, 768, settings.Embedding.Dimensions)
+	require.Equal(t, "http://rustfs:9000", settings.ObjectStore.Endpoint)
+	require.Equal(t, "test-rustfs-access", settings.ObjectStore.AccessKey)
+	require.Equal(t, "test-rustfs-secret", settings.ObjectStore.SecretKey)
+	require.Equal(t, "test-bucket", settings.ObjectStore.Bucket)
+	require.Equal(t, "http://tika:9998", settings.RAG.TikaURL)
 }

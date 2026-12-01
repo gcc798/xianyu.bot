@@ -1,4 +1,4 @@
-package infra
+package store
 
 import (
 	"bytes"
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -22,10 +21,17 @@ import (
 
 const ragPipelineVersion = "text-rune-700-overlap-100-v1"
 
+func ragDocumentDigest(content []byte) string {
+	digest := sha256.Sum256(content)
+	return hex.EncodeToString(digest[:])
+}
+
 // RAGKnowledgeStore 保存知识库、来源和不可变构建快照。
 type RAGKnowledgeStore struct {
-	db    *gorm.DB
-	tasks *RAGTaskStore
+	db           *gorm.DB
+	tasks        *RAGTaskStore
+	objectStore  *minio.Client
+	objectBucket string
 }
 
 // RAGTextBuild 保存文本来源创建结果及其异步构建任务。
@@ -46,8 +52,8 @@ type RAGChunkPreview struct {
 }
 
 // NewRAGKnowledgeStore 创建知识管理存储并复用相同事务的任务 Outbox。
-func NewRAGKnowledgeStore(db *gorm.DB) *RAGKnowledgeStore {
-	return &RAGKnowledgeStore{db: db, tasks: NewRAGTaskStore(db)}
+func NewRAGKnowledgeStore(db *gorm.DB, objectStore *minio.Client, objectBucket string) *RAGKnowledgeStore {
+	return &RAGKnowledgeStore{db: db, tasks: NewRAGTaskStore(db), objectStore: objectStore, objectBucket: strings.TrimSpace(objectBucket)}
 }
 
 // CreateKnowledgeBase 校验账号归属后创建用户或平台知识库。
@@ -434,11 +440,10 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 		strings.TrimSpace(title) == "" || strings.TrimSpace(contentType) == "" || dimensions <= 0 || strings.TrimSpace(provider) == "" || strings.TrimSpace(embeddingModel) == "" {
 		return RAGTextBuild{}, rag.ErrInvalidRequest
 	}
-	objectStore := ragObjectStoreFromEnv()
-	bucket := strings.TrimSpace(os.Getenv("RUSTFS_BUCKET"))
-	if objectStore == nil || bucket == "" {
+	if s.objectStore == nil || s.objectBucket == "" {
 		return RAGTextBuild{}, errors.New("RAG 文件上传未配置 RustFS")
 	}
+	objectStore, bucket := s.objectStore, s.objectBucket
 	var authorizedKnowledgeBase model.RAGKnowledgeBase
 	kbQuery := s.db.WithContext(ctx).Where("id = ? AND status = 'active'", knowledgeBaseID)
 	if administrator {

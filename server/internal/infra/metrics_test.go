@@ -34,13 +34,10 @@ func TestOperationalMetricsHandlerExportsDatabaseAndReadinessFacts(t *testing.T)
 		require.NoError(t, db.Exec(statement).Error)
 	}
 
-	handler := OperationalMetricsHandler(db, nil, func(context.Context) error { return nil })
+	handler := OperationalMetricsHandler(db, nil, nil, func(context.Context) error { return nil })
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, response.Code)
-	require.Contains(t, response.Body.String(), `xianyu_rag_records{kind="build_task",status="queued"} 2`)
-	require.Contains(t, response.Body.String(), `xianyu_rag_records{kind="agent_tool",status="waiting_approval"} 1`)
-	require.Contains(t, response.Body.String(), `xianyu_rag_index_versions{provider="pgvector",state="published"} 1`)
 	require.Contains(t, response.Body.String(), `xianyu_rag_dependencies_ready 1`)
 	require.Contains(t, response.Body.String(), `xianyu_rag_metrics_scrape_success{source="postgres"} 1`)
 }
@@ -64,13 +61,14 @@ func TestOperationalMetricsHandlerWithPostgresAndRabbitMQ(t *testing.T) {
 	broker, err := OpenRabbitMQ(brokerSettings)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, broker.Close()) })
-	require.NoError(t, broker.DeclareRAGTopology(brokerSettings))
+	const queueName = "xianyu.metrics.test"
+	require.NoError(t, broker.DeclareTopology(Topology{Queues: []QueueDeclaration{{Name: queueName, Durable: true}}}))
 
-	handler := OperationalMetricsHandler(db, broker, func(context.Context) error { return nil })
+	handler := OperationalMetricsHandler(db, broker, []string{queueName}, func(context.Context) error { return nil })
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Contains(t, response.Body.String(), `xianyu_rag_metrics_scrape_success{source="postgres"} 1`)
 	require.Contains(t, response.Body.String(), `xianyu_rag_metrics_scrape_success{source="rabbitmq"} 1`)
-	require.Contains(t, response.Body.String(), `xianyu_rag_rabbitmq_queue_messages{queue="xianyu.rag.build"} 0`)
+	require.Contains(t, response.Body.String(), `xianyu_rag_rabbitmq_queue_messages{queue="xianyu.metrics.test"} 0`)
 }

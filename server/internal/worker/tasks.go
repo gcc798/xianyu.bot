@@ -1,4 +1,4 @@
-package infra
+package worker
 
 import (
 	"context"
@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/config"
+	"github.com/gcc798/xianyu.bot/internal/infra"
 	"github.com/gcc798/xianyu.bot/internal/model"
 	"github.com/gcc798/xianyu.bot/internal/rag"
+	"github.com/gcc798/xianyu.bot/internal/rag/retrieval"
+	ragstore "github.com/gcc798/xianyu.bot/internal/rag/store"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -26,7 +29,7 @@ import (
 type BuildTaskExecutor func(context.Context, rag.BuildTask) error
 
 // CustomerReplyTaskExecutor 为已授权入站消息生成待人工审核的回复建议。
-type CustomerReplyTaskExecutor func(context.Context, model.CustomerReplyTask, model.Message) (RAGRetrievalResult, error)
+type CustomerReplyTaskExecutor func(context.Context, model.CustomerReplyTask, model.Message) (retrieval.RAGRetrievalResult, error)
 
 // ValidateWorkerSettings 校验 Outbox、心跳和恢复循环不会形成忙轮询或失效租约。
 func ValidateWorkerSettings(settings config.Worker) error {
@@ -58,20 +61,20 @@ func ValidateWorkerSettings(settings config.Worker) error {
 // 单次数据库或 Broker 故障只保留事件待重试，不终止 Worker。
 func RunOutboxRelay(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 ) error {
 	if err := ValidateWorkerSettings(settings); err != nil {
 		return err
 	}
-	if store == nil || broker == nil {
-		return errors.New("Outbox Relay 缺少任务存储或 RabbitMQ")
+	if taskStore == nil || broker == nil {
+		return errors.New("Outbox Relay 缺少任务存储或 infra.RabbitMQ")
 	}
 	poll := time.Duration(settings.OutboxPollMilliseconds) * time.Millisecond
 	for {
-		if _, err := RelayOutboxOnce(ctx, store, broker, settings, workerID); err != nil && !errors.Is(err, context.Canceled) {
+		if _, err := RelayOutboxOnce(ctx, taskStore, broker, settings, workerID); err != nil && !errors.Is(err, context.Canceled) {
 			zap.L().Warn("RAG Outbox 投递失败，事件将保留重试", zap.Error(err))
 		}
 		select {
@@ -85,23 +88,23 @@ func RunOutboxRelay(
 // RelayOutboxOnce 竞争领取一批事件并逐条等待 Broker Confirm，返回成功落库数量。
 func RelayOutboxOnce(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 ) (int, error) {
 	lease := time.Duration(settings.LeaseSeconds) * time.Second
-	events, err := store.ClaimOutbox(ctx, workerID, settings.OutboxBatchSize, lease)
+	events, err := taskStore.ClaimOutbox(ctx, workerID, settings.OutboxBatchSize, lease)
 	if err != nil {
 		return 0, err
 	}
 	published := 0
 	var relayErrors []error
 	for _, event := range events {
-		publishCtx := extractOutboxTraceContext(ctx, event.TraceContext)
+		publishCtx := infra.ExtractOutboxTraceContext(ctx, event.TraceContext)
 		publishCtx, span := otel.Tracer("xianyu.bot/worker").Start(publishCtx, "rag.outbox.publish", trace.WithSpanKind(trace.SpanKindProducer))
-		message := RabbitTaskMessage{
-			ID: strconv.FormatInt(event.ID, 10), Type: event.EventType,
+		message := infra.RabbitTaskMessage{
+			ID: strconv.FormatInt(event.ID, 10), Type: event.EventType, Exchange: taskExchange(event.RoutingKey),
 			RoutingKey: event.RoutingKey, Body: event.Payload,
 		}
 		if err := broker.PublishTask(publishCtx, message); err != nil {
@@ -109,7 +112,7 @@ func RelayOutboxOnce(
 			span.SetStatus(codes.Error, "outbox publish failed")
 			span.End()
 			nextAttemptAt := time.Now().UTC().Add(outboxBackoff(event.AttemptCount, settings.OutboxMaxBackoffSeconds))
-			if retryErr := store.RetryOutbox(ctx, event.ID, workerID, nextAttemptAt); retryErr != nil {
+			if retryErr := taskStore.RetryOutbox(ctx, event.ID, workerID, nextAttemptAt); retryErr != nil {
 				relayErrors = append(relayErrors, errors.Join(err, retryErr))
 			} else {
 				relayErrors = append(relayErrors, err)
@@ -117,7 +120,7 @@ func RelayOutboxOnce(
 			continue
 		}
 		span.End()
-		if err := store.MarkOutboxPublished(ctx, event.ID, workerID); err != nil {
+		if err := taskStore.MarkOutboxPublished(ctx, event.ID, workerID); err != nil {
 			// Confirm 后落库失败会在租约到期后重复发布，Consumer 幂等领取保证安全。
 			relayErrors = append(relayErrors, err)
 			continue
@@ -128,15 +131,15 @@ func RelayOutboxOnce(
 }
 
 // RunBuildTaskRecovery 定期回收失去心跳的任务租约。
-func RunBuildTaskRecovery(ctx context.Context, store *RAGTaskStore, interval time.Duration) error {
-	if store == nil {
+func RunBuildTaskRecovery(ctx context.Context, taskStore *ragstore.RAGTaskStore, interval time.Duration) error {
+	if taskStore == nil {
 		return errors.New("任务恢复缺少 RAG 任务存储")
 	}
 	if interval <= 0 {
 		return errors.New("任务恢复间隔必须大于零")
 	}
 	for {
-		recovered, err := store.RecoverExpiredBuildTasks(ctx)
+		recovered, err := taskStore.RecoverExpiredBuildTasks(ctx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			zap.L().Warn("恢复过期 RAG 构建任务失败", zap.Error(err))
 		} else if recovered > 0 {
@@ -153,8 +156,8 @@ func RunBuildTaskRecovery(ctx context.Context, store *RAGTaskStore, interval tim
 // ConsumeBuildTasks 使用手动 Ack 消费构建任务；调用方必须提供真实 Pipeline Executor。
 func ConsumeBuildTasks(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 	executor BuildTaskExecutor,
@@ -162,10 +165,10 @@ func ConsumeBuildTasks(
 	if err := ValidateWorkerSettings(settings); err != nil {
 		return err
 	}
-	if store == nil || broker == nil || executor == nil {
-		return errors.New("构建 Consumer 缺少任务存储、RabbitMQ 或 Pipeline Executor")
+	if taskStore == nil || broker == nil || executor == nil {
+		return errors.New("构建 Consumer 缺少任务存储、infra.RabbitMQ 或 Pipeline Executor")
 	}
-	consumer, err := broker.OpenBuildConsumer(ctx, "rag-build-"+workerID)
+	consumer, err := broker.OpenConsumer(ctx, rag.RAGBuildQueue, "rag-build-"+workerID, "xianyu-rag-build-consumer")
 	if err != nil {
 		return err
 	}
@@ -181,9 +184,9 @@ func ConsumeBuildTasks(
 					return nil
 				case delivery, open := <-consumer.Deliveries:
 					if !open {
-						return errors.New("RabbitMQ 构建任务投递通道已关闭")
+						return errors.New("infra.RabbitMQ 构建任务投递通道已关闭")
 					}
-					if err := HandleBuildDelivery(groupCtx, store, broker, settings, workerID, executor, delivery); err != nil {
+					if err := HandleBuildDelivery(groupCtx, taskStore, broker, settings, workerID, executor, delivery); err != nil {
 						return err
 					}
 				}
@@ -196,8 +199,8 @@ func ConsumeBuildTasks(
 // ConsumeCustomerReplyTasks 以手动 Ack 消费人工审核客服建议任务；执行器不得发送闲鱼消息。
 func ConsumeCustomerReplyTasks(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 	executor CustomerReplyTaskExecutor,
@@ -205,10 +208,10 @@ func ConsumeCustomerReplyTasks(
 	if err := ValidateWorkerSettings(settings); err != nil {
 		return err
 	}
-	if store == nil || broker == nil || executor == nil {
-		return errors.New("客服建议 Consumer 缺少任务存储、RabbitMQ 或建议执行器")
+	if taskStore == nil || broker == nil || executor == nil {
+		return errors.New("客服建议 Consumer 缺少任务存储、infra.RabbitMQ 或建议执行器")
 	}
-	consumer, err := broker.OpenCustomerReplyConsumer(ctx, "rag-customer-reply-"+workerID)
+	consumer, err := broker.OpenConsumer(ctx, rag.RAGCustomerReplyQueue, "rag-customer-reply-"+workerID, "xianyu-rag-customer-reply-consumer")
 	if err != nil {
 		return err
 	}
@@ -222,9 +225,9 @@ func ConsumeCustomerReplyTasks(
 					return nil
 				case delivery, open := <-consumer.Deliveries:
 					if !open {
-						return errors.New("RabbitMQ 客服建议投递通道已关闭")
+						return errors.New("infra.RabbitMQ 客服建议投递通道已关闭")
 					}
-					if err := HandleCustomerReplyDelivery(groupCtx, store, broker, settings, workerID, executor, delivery); err != nil {
+					if err := HandleCustomerReplyDelivery(groupCtx, taskStore, broker, settings, workerID, executor, delivery); err != nil {
 						return err
 					}
 				}
@@ -237,14 +240,14 @@ func ConsumeCustomerReplyTasks(
 // HandleCustomerReplyDelivery 领取、执行、持久化并 Ack 一条建议任务，全程禁止发送回复。
 func HandleCustomerReplyDelivery(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 	executor CustomerReplyTaskExecutor,
-	delivery RabbitDelivery,
+	delivery infra.RabbitDelivery,
 ) (runErr error) {
-	ctx = extractTraceContext(ctx, delivery.Headers)
+	ctx = infra.ExtractTraceContext(ctx, delivery.Headers)
 	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "customer.reply_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
 	defer span.End()
 	defer func() {
@@ -260,7 +263,7 @@ func HandleCustomerReplyDelivery(
 		return delivery.Reject(false)
 	}
 	span.SetAttributes(attribute.Int64("customer.task.id", message.TaskID), attribute.Int64("customer.message.id", message.MessageID))
-	claim, err := store.ClaimCustomerReplyTask(ctx, message.TaskID, message.MessageID, workerID, time.Duration(settings.LeaseSeconds)*time.Second)
+	claim, err := taskStore.ClaimCustomerReplyTask(ctx, message.TaskID, message.MessageID, workerID, time.Duration(settings.LeaseSeconds)*time.Second)
 	if err != nil {
 		if errors.Is(err, rag.ErrInvalidRequest) {
 			return delivery.Reject(false)
@@ -276,20 +279,20 @@ func HandleCustomerReplyDelivery(
 	default:
 		return delivery.Reject(false)
 	}
-	trigger, err := store.LoadCustomerReplyMessage(ctx, claim.Task)
+	trigger, err := taskStore.LoadCustomerReplyMessage(ctx, claim.Task)
 	if err != nil {
-		_, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "trigger_message_unavailable", false)
+		_, failErr := taskStore.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "trigger_message_unavailable", false)
 		if failErr != nil {
 			return delivery.Nack(false, true)
 		}
 		return delivery.Ack(false)
 	}
 	lease := time.Duration(settings.LeaseSeconds) * time.Second
-	if err := customerReplyIsCurrent(ctx, store, claim.Task, lease); err != nil {
+	if err := customerReplyIsCurrent(ctx, taskStore, claim.Task, lease); err != nil {
 		if errors.Is(err, context.Canceled) {
 			releaseContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
-			if releaseErr := store.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
+			if releaseErr := taskStore.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
 				return errors.Join(err, releaseErr)
 			}
 			return delivery.Nack(false, true)
@@ -299,14 +302,14 @@ func HandleCustomerReplyDelivery(
 		}
 		return delivery.Nack(false, true)
 	}
-	result, executeErr := executeCustomerReplyTaskWithHeartbeat(ctx, store, settings, workerID, claim.Task, func(taskContext context.Context) (RAGRetrievalResult, error) {
+	result, executeErr := executeCustomerReplyTaskWithHeartbeat(ctx, taskStore, settings, workerID, claim.Task, func(taskContext context.Context) (retrieval.RAGRetrievalResult, error) {
 		return executor(taskContext, claim.Task, trigger)
 	})
 	if executeErr != nil {
 		if errors.Is(executeErr, context.Canceled) && !errors.Is(executeErr, rag.ErrTaskCancellationRequested) {
 			releaseContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
-			if releaseErr := store.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
+			if releaseErr := taskStore.ReleaseCustomerReplyTask(releaseContext, claim.Task.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, rag.ErrTaskLeaseLost) {
 				return errors.Join(executeErr, releaseErr)
 			}
 			return delivery.Nack(false, true)
@@ -315,7 +318,7 @@ func HandleCustomerReplyDelivery(
 			return delivery.Ack(false)
 		}
 		retryable := errors.Is(executeErr, rag.ErrProviderUnavailable) || errors.Is(executeErr, context.DeadlineExceeded)
-		willRetry, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, customerReplyErrorCode(executeErr), retryable)
+		willRetry, failErr := taskStore.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, customerReplyErrorCode(executeErr), retryable)
 		if failErr != nil {
 			return delivery.Nack(false, true)
 		}
@@ -327,19 +330,19 @@ func HandleCustomerReplyDelivery(
 	status, result := prepareCustomerReplyResult(result)
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
-		_, failErr := store.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "result_encode_failed", false)
+		_, failErr := taskStore.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "result_encode_failed", false)
 		if failErr != nil {
 			return delivery.Nack(false, true)
 		}
 		return delivery.Reject(false)
 	}
-	if err := customerReplyIsCurrent(ctx, store, claim.Task, lease); err != nil {
+	if err := customerReplyIsCurrent(ctx, taskStore, claim.Task, lease); err != nil {
 		if errors.Is(err, rag.ErrTaskCancellationRequested) || errors.Is(err, rag.ErrTaskLeaseLost) {
 			return delivery.Ack(false)
 		}
 		return delivery.Nack(false, true)
 	}
-	if err := store.CompleteCustomerReplyTask(ctx, claim.Task.ID, workerID, status, resultJSON); err != nil {
+	if err := taskStore.CompleteCustomerReplyTask(ctx, claim.Task.ID, workerID, status, resultJSON); err != nil {
 		if errors.Is(err, rag.ErrTaskCancellationRequested) {
 			return delivery.Ack(false)
 		}
@@ -348,7 +351,7 @@ func HandleCustomerReplyDelivery(
 	return delivery.Ack(false)
 }
 
-func prepareCustomerReplyResult(result RAGRetrievalResult) (string, RAGRetrievalResult) {
+func prepareCustomerReplyResult(result retrieval.RAGRetrievalResult) (string, retrieval.RAGRetrievalResult) {
 	if result.AnswerStatus != "generated" || strings.TrimSpace(result.Answer) == "" || len(result.Evidence) == 0 {
 		if result.AnswerStatus == "generated" && len(result.Evidence) == 0 {
 			result.AnswerStatus = "insufficient_evidence"
@@ -361,17 +364,17 @@ func prepareCustomerReplyResult(result RAGRetrievalResult) (string, RAGRetrieval
 
 func executeCustomerReplyTaskWithHeartbeat(
 	ctx context.Context,
-	store *RAGTaskStore,
+	taskStore *ragstore.RAGTaskStore,
 	settings config.Worker,
 	workerID string,
 	task model.CustomerReplyTask,
-	execute func(context.Context) (RAGRetrievalResult, error),
-) (RAGRetrievalResult, error) {
+	execute func(context.Context) (retrieval.RAGRetrievalResult, error),
+) (retrieval.RAGRetrievalResult, error) {
 	taskContext, cancelTask := context.WithCancelCause(ctx)
 	defer cancelTask(nil)
 	heartbeatInterval := time.Duration(settings.HeartbeatSeconds) * time.Second
 	lease := time.Duration(settings.LeaseSeconds) * time.Second
-	var result RAGRetrievalResult
+	var result retrieval.RAGRetrievalResult
 	var executionErr error
 	var heartbeat sync.WaitGroup
 	heartbeat.Go(func() {
@@ -380,7 +383,7 @@ func executeCustomerReplyTaskWithHeartbeat(
 			case <-taskContext.Done():
 				return
 			case <-time.After(heartbeatInterval):
-				if err := store.HeartbeatCustomerReplyTask(taskContext, task.ID, workerID, lease); err != nil {
+				if err := taskStore.HeartbeatCustomerReplyTask(taskContext, task.ID, workerID, lease); err != nil {
 					cancelTask(err)
 					return
 				}
@@ -396,12 +399,12 @@ func executeCustomerReplyTaskWithHeartbeat(
 	return result, executionErr
 }
 
-func customerReplyIsCurrent(ctx context.Context, store *RAGTaskStore, task model.CustomerReplyTask, lease time.Duration) error {
-	if err := store.HeartbeatCustomerReplyTask(ctx, task.ID, task.LeaseOwner, lease); err != nil {
+func customerReplyIsCurrent(ctx context.Context, taskStore *ragstore.RAGTaskStore, task model.CustomerReplyTask, lease time.Duration) error {
+	if err := taskStore.HeartbeatCustomerReplyTask(ctx, task.ID, task.LeaseOwner, lease); err != nil {
 		return err
 	}
 	var newerCount int64
-	if err := store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).
+	if err := taskStore.DB().WithContext(ctx).Model(&model.CustomerReplyTask{}).
 		Where("account_id = ? AND session_id = ? AND (message_time > ? OR (message_time = ? AND message_id > ?)) AND status IN ?",
 			task.AccountID, task.SessionID, task.MessageTime, task.MessageTime, task.MessageID,
 			[]string{model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning, model.CustomerReplyTaskReady, model.CustomerReplyTaskNeedsHuman}).
@@ -409,18 +412,18 @@ func customerReplyIsCurrent(ctx context.Context, store *RAGTaskStore, task model
 		return fmt.Errorf("检查会话最新客服任务: %w", err)
 	}
 	if newerCount > 0 {
-		_ = store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
+		_ = taskStore.DB().WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
 			Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC()}).Error
 		return rag.ErrTaskCancellationRequested
 	}
 	var takeoverCount int64
-	if err := store.db.WithContext(ctx).Model(&model.ConversationTakeover{}).
+	if err := taskStore.DB().WithContext(ctx).Model(&model.ConversationTakeover{}).
 		Where("owner_id = ? AND account_id = ? AND session_id = ? AND active = TRUE", task.OwnerID, task.AccountID, task.SessionID).
 		Count(&takeoverCount).Error; err != nil {
 		return fmt.Errorf("检查客服会话人工接管: %w", err)
 	}
 	if takeoverCount > 0 {
-		if err := store.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
+		if err := taskStore.DB().WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskRunning).
 			Updates(map[string]any{"status": model.CustomerReplyTaskCancelled, "cancel_requested": true, "completed_at": time.Now().UTC()}).Error; err != nil {
 			return fmt.Errorf("取消人工接管会话建议: %w", err)
 		}
@@ -439,9 +442,10 @@ func customerReplyErrorCode(err error) string {
 	return "suggestion_failed"
 }
 
-func republishCustomerReplyDelivery(ctx context.Context, broker *RabbitMQ, delivery RabbitDelivery) error {
-	if err := broker.PublishTask(ctx, RabbitTaskMessage{
-		ID: delivery.MessageId, Type: delivery.Type, RoutingKey: RAGCustomerReplyRetryRoutingKey, Body: delivery.Body,
+func republishCustomerReplyDelivery(ctx context.Context, broker *infra.RabbitMQ, delivery infra.RabbitDelivery) error {
+	if err := broker.PublishTask(ctx, infra.RabbitTaskMessage{
+		ID: delivery.MessageId, Type: delivery.Type, Exchange: taskExchange(rag.RAGCustomerReplyRetryRoutingKey),
+		RoutingKey: rag.RAGCustomerReplyRetryRoutingKey, Body: delivery.Body,
 	}); err != nil {
 		return delivery.Nack(false, true)
 	}
@@ -451,14 +455,14 @@ func republishCustomerReplyDelivery(ctx context.Context, broker *RabbitMQ, deliv
 // HandleBuildDelivery 完成单条消息的幂等领取、心跳、状态落库和 Ack/重试/死信。
 func HandleBuildDelivery(
 	ctx context.Context,
-	store *RAGTaskStore,
-	broker *RabbitMQ,
+	taskStore *ragstore.RAGTaskStore,
+	broker *infra.RabbitMQ,
 	settings config.Worker,
 	workerID string,
 	executor BuildTaskExecutor,
-	delivery RabbitDelivery,
+	delivery infra.RabbitDelivery,
 ) (runErr error) {
-	ctx = extractTraceContext(ctx, delivery.Headers)
+	ctx = infra.ExtractTraceContext(ctx, delivery.Headers)
 	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "rag.build_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
 	defer span.End()
 	defer func() {
@@ -475,7 +479,7 @@ func HandleBuildDelivery(
 	}
 	span.SetAttributes(attribute.Int64("rag.task.id", message.TaskID), attribute.Int64("rag.document_version.id", message.DocumentVersionID))
 	lease := time.Duration(settings.LeaseSeconds) * time.Second
-	claim, err := store.ClaimBuildTask(ctx, message.TaskID, message.DocumentVersionID, workerID, lease)
+	claim, err := taskStore.ClaimBuildTask(ctx, message.TaskID, message.DocumentVersionID, workerID, lease)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return delivery.Nack(false, true)
@@ -489,16 +493,16 @@ func HandleBuildDelivery(
 	case rag.BuildTaskDuplicate:
 		return delivery.Ack(false)
 	case rag.BuildTaskBusy:
-		return republishBuildDelivery(ctx, broker, delivery, RAGRetryShortRoutingKey)
+		return republishBuildDelivery(ctx, broker, delivery, rag.RAGRetryShortRoutingKey)
 	case rag.BuildTaskClaimed:
 		// 继续执行。
 	default:
 		return delivery.Reject(false)
 	}
 
-	executionErr := executeBuildTaskWithHeartbeat(ctx, store, settings, workerID, claim.Task, executor)
+	executionErr := executeBuildTaskWithHeartbeat(ctx, taskStore, settings, workerID, claim.Task, executor)
 	if executionErr == nil {
-		if err := store.CompleteBuildTask(ctx, claim.Task.ID, workerID); err != nil {
+		if err := taskStore.CompleteBuildTask(ctx, claim.Task.ID, workerID); err != nil {
 			return delivery.Nack(false, true)
 		}
 		return delivery.Ack(false)
@@ -506,13 +510,13 @@ func HandleBuildDelivery(
 	if errors.Is(executionErr, context.Canceled) {
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		if err := store.ReleaseBuildTask(releaseCtx, claim.Task.ID, workerID); err != nil && !errors.Is(err, rag.ErrTaskLeaseLost) {
+		if err := taskStore.ReleaseBuildTask(releaseCtx, claim.Task.ID, workerID); err != nil && !errors.Is(err, rag.ErrTaskLeaseLost) {
 			return errors.Join(executionErr, err)
 		}
 		return delivery.Nack(false, true)
 	}
 	if errors.Is(executionErr, rag.ErrTaskCancellationRequested) {
-		if _, err := store.FailBuildTask(ctx, claim.Task.ID, workerID, false, "cancelled"); err != nil {
+		if _, err := taskStore.FailBuildTask(ctx, claim.Task.ID, workerID, false, "cancelled"); err != nil {
 			return delivery.Nack(false, true)
 		}
 		return delivery.Ack(false)
@@ -526,7 +530,7 @@ func HandleBuildDelivery(
 	if retryable {
 		errorCode = "provider_unavailable"
 	}
-	failure, err := store.FailBuildTask(ctx, claim.Task.ID, workerID, retryable, errorCode)
+	failure, err := taskStore.FailBuildTask(ctx, claim.Task.ID, workerID, retryable, errorCode)
 	if err != nil {
 		return delivery.Nack(false, true)
 	}
@@ -539,7 +543,7 @@ func HandleBuildDelivery(
 // executeBuildTaskWithHeartbeat 让 Pipeline 与租约续期共享取消原因；任一方失败都会停止另一方。
 func executeBuildTaskWithHeartbeat(
 	ctx context.Context,
-	store *RAGTaskStore,
+	taskStore *ragstore.RAGTaskStore,
 	settings config.Worker,
 	workerID string,
 	task rag.BuildTask,
@@ -555,7 +559,7 @@ func executeBuildTaskWithHeartbeat(
 			case <-taskCtx.Done():
 				return
 			case <-time.After(heartbeatInterval):
-				if err := store.HeartbeatBuildTask(taskCtx, task.ID, workerID, lease); err != nil {
+				if err := taskStore.HeartbeatBuildTask(taskCtx, task.ID, workerID, lease); err != nil {
 					cancelTask(err)
 					return
 				}
@@ -571,9 +575,9 @@ func executeBuildTaskWithHeartbeat(
 	return executionErr
 }
 
-func republishBuildDelivery(ctx context.Context, broker *RabbitMQ, delivery RabbitDelivery, routingKey string) error {
-	if err := broker.PublishTask(ctx, RabbitTaskMessage{
-		ID: delivery.MessageId, Type: delivery.Type, RoutingKey: routingKey, Body: delivery.Body,
+func republishBuildDelivery(ctx context.Context, broker *infra.RabbitMQ, delivery infra.RabbitDelivery, routingKey string) error {
+	if err := broker.PublishTask(ctx, infra.RabbitTaskMessage{
+		ID: delivery.MessageId, Type: delivery.Type, Exchange: taskExchange(routingKey), RoutingKey: routingKey, Body: delivery.Body,
 	}); err != nil {
 		return delivery.Nack(false, true)
 	}
@@ -583,11 +587,11 @@ func republishBuildDelivery(ctx context.Context, broker *RabbitMQ, delivery Rabb
 func retryRoutingKey(attempt int) string {
 	switch attempt {
 	case 1:
-		return RAGRetryShortRoutingKey
+		return rag.RAGRetryShortRoutingKey
 	case 2:
-		return RAGRetryMediumRoutingKey
+		return rag.RAGRetryMediumRoutingKey
 	default:
-		return RAGRetryLongRoutingKey
+		return rag.RAGRetryLongRoutingKey
 	}
 }
 

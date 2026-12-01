@@ -12,17 +12,32 @@ const defaultConfigFile = "config.yaml"
 
 // Server 汇总服务启动所需的全部配置。
 type Server struct {
-	JWT       JWT       `mapstructure:"jwt" json:"jwt" yaml:"jwt"`                            // JWT 控制登录令牌的签名与有效期。
-	Log       Log       `mapstructure:"log" json:"log" yaml:"log"`                            // Log 控制应用日志的级别与输出格式。
-	Email     Email     `mapstructure:"email" json:"email" yaml:"email"`                      // Email 配置邮件发送服务器与身份信息。
-	HTTP      HTTP      `mapstructure:"http" json:"http" yaml:"http"`                         // HTTP 配置 Web 服务监听参数。
-	MCP       MCP       `mapstructure:"mcp" json:"mcp" yaml:"mcp"`                            // MCP 控制目录、健康和连接后台任务。
-	Postgres  Postgres  `mapstructure:"postgres" json:"postgres" yaml:"postgres"`             // Postgres 配置业务数据库连接池。
-	RabbitMQ  RabbitMQ  `mapstructure:"rabbitmq" json:"rabbitmq" yaml:"rabbitmq"`             // RabbitMQ 配置异步任务消息通道。
-	Worker    Worker    `mapstructure:"worker" json:"worker" yaml:"worker"`                   // Worker 配置后台进程健康端口。
-	Telemetry Telemetry `mapstructure:"telemetry" json:"telemetry" yaml:"telemetry"`          // Telemetry 配置可选 OpenTelemetry 导出。
-	Vector    Vector    `mapstructure:"vector-store" json:"vector-store" yaml:"vector-store"` // Vector 配置当前使用的向量库 Provider。
-	Embedding Embedding `mapstructure:"embedding" json:"embedding" yaml:"embedding"`          // Embedding 固定构建和查询使用的向量模型。
+	JWT         JWT         `mapstructure:"jwt" json:"jwt" yaml:"jwt"`                            // JWT 控制登录令牌的签名与有效期。
+	Log         Log         `mapstructure:"log" json:"log" yaml:"log"`                            // Log 控制应用日志的级别与输出格式。
+	Email       Email       `mapstructure:"email" json:"email" yaml:"email"`                      // Email 配置邮件发送服务器与身份信息。
+	HTTP        HTTP        `mapstructure:"http" json:"http" yaml:"http"`                         // HTTP 配置 Web 服务监听参数。
+	MCP         MCP         `mapstructure:"mcp" json:"mcp" yaml:"mcp"`                            // MCP 控制目录、健康和连接后台任务。
+	Postgres    Postgres    `mapstructure:"postgres" json:"postgres" yaml:"postgres"`             // Postgres 配置业务数据库连接池。
+	RabbitMQ    RabbitMQ    `mapstructure:"rabbitmq" json:"rabbitmq" yaml:"rabbitmq"`             // RabbitMQ 配置异步任务消息通道。
+	Worker      Worker      `mapstructure:"worker" json:"worker" yaml:"worker"`                   // Worker 配置后台进程健康端口。
+	Telemetry   Telemetry   `mapstructure:"telemetry" json:"telemetry" yaml:"telemetry"`          // Telemetry 配置可选 OpenTelemetry 导出。
+	Vector      Vector      `mapstructure:"vector-store" json:"vector-store" yaml:"vector-store"` // Vector 配置当前使用的向量库 Provider。
+	Embedding   Embedding   `mapstructure:"embedding" json:"embedding" yaml:"embedding"`          // Embedding 固定构建和查询使用的向量模型。
+	ObjectStore ObjectStore `mapstructure:"object-store" json:"object-store" yaml:"object-store"` // ObjectStore 配置 RustFS 对象存储连接。
+	RAG         RAG         `mapstructure:"rag" json:"rag" yaml:"rag"`                            // RAG 配置文档解析等外部服务。
+}
+
+// ObjectStore 描述 RustFS 的连接凭据与默认 Bucket。
+type ObjectStore struct {
+	Endpoint  string `mapstructure:"endpoint" json:"endpoint" yaml:"endpoint"` // Endpoint 是 RustFS S3 API 的 HTTP(S) 地址。
+	AccessKey string `mapstructure:"access-key" json:"-" yaml:"access-key"`    // AccessKey 是 S3 访问凭据。
+	SecretKey string `mapstructure:"secret-key" json:"-" yaml:"secret-key"`    // SecretKey 是 S3 密钥。
+	Bucket    string `mapstructure:"bucket" json:"bucket" yaml:"bucket"`       // Bucket 是资源和知识文档默认使用的存储桶。
+}
+
+// RAG 描述检索增强生成模块使用的外部服务配置。
+type RAG struct {
+	TikaURL string `mapstructure:"tika-url" json:"tika-url" yaml:"tika-url"` // TikaURL 是文档解析服务地址。
 }
 
 // Telemetry 描述当前进程的可选 OpenTelemetry 导出端点。
@@ -164,6 +179,15 @@ func Load() (Server, error) {
 	}
 	if err := v.BindEnv("embedding.dimensions", "XIANYU_EMBEDDING_DIMENSIONS"); err != nil {
 		return Server{}, err
+	}
+	for key, environment := range map[string]string{
+		"object-store.endpoint": "RUSTFS_ENDPOINT", "object-store.access-key": "RUSTFS_ACCESS_KEY",
+		"object-store.secret-key": "RUSTFS_SECRET_KEY", "object-store.bucket": "RUSTFS_BUCKET",
+		"rag.tika-url": "RAG_TIKA_URL",
+	} {
+		if err := v.BindEnv(key, environment); err != nil {
+			return Server{}, err
+		}
 	}
 	if err := v.BindEnv("telemetry.otlp-endpoint", "XIANYU_OTEL_EXPORTER_OTLP_ENDPOINT"); err != nil {
 		return Server{}, err

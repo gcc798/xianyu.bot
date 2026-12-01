@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -20,7 +19,6 @@ import (
 	xyResponse "github.com/gcc798/xianyu.bot/internal/model/response"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gorm.io/gorm"
 )
 
@@ -59,8 +57,8 @@ type ResourceCatalog struct {
 }
 
 // NewResourceCatalog 创建资源目录服务。
-func NewResourceCatalog(db *gorm.DB, events *EventHub, registry *MCPRegistry) *ResourceCatalog {
-	return &ResourceCatalog{db: db, events: events, registry: registry}
+func NewResourceCatalog(db *gorm.DB, events *EventHub, registry *MCPRegistry, objectStore *minio.Client, bucket string) *ResourceCatalog {
+	return &ResourceCatalog{db: db, events: events, registry: registry, objectStore: objectStore, bucket: strings.TrimSpace(bucket)}
 }
 
 // ResourceDeliveryGrant 表示一次资源交付授权。
@@ -578,24 +576,10 @@ func ensureResourceBucket(ctx context.Context, store resourceObjectStore, bucket
 	return nil
 }
 
-// storage 返回已注入或按环境配置创建的对象存储。
+// storage 返回由程序入口初始化并注入的对象存储。
 func (s *ResourceCatalog) storage() (resourceObjectStore, string, error) {
-	if s.objectStore != nil {
-		return s.objectStore, s.bucket, nil
-	}
-	endpoint := strings.TrimSpace(os.Getenv("RUSTFS_ENDPOINT"))
-	accessKey := strings.TrimSpace(os.Getenv("RUSTFS_ACCESS_KEY"))
-	secretKey := strings.TrimSpace(os.Getenv("RUSTFS_SECRET_KEY"))
-	bucket := strings.TrimSpace(os.Getenv("RUSTFS_BUCKET"))
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || accessKey == "" || secretKey == "" || bucket == "" {
+	if s.objectStore == nil || s.bucket == "" {
 		return nil, "", errors.New("RustFS 配置不完整")
 	}
-	client, err := minio.New(parsed.Host, &minio.Options{
-		Creds: credentials.NewStaticV4(accessKey, secretKey, ""), Secure: parsed.Scheme == "https",
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return client, bucket, nil
+	return s.objectStore, s.bucket, nil
 }

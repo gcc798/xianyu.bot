@@ -36,7 +36,7 @@ func TestOutboxTraceContextRoundTrip(t *testing.T) {
 	require.NotContains(t, headers, "baggage")
 	require.NotContains(t, string(encoded), "must-not-persist")
 
-	restoredContext := extractOutboxTraceContext(context.Background(), append(encoded[:len(encoded)-1], []byte(`,"baggage":"credential=must-not-persist"}`)...))
+	restoredContext := ExtractOutboxTraceContext(context.Background(), append(encoded[:len(encoded)-1], []byte(`,"baggage":"credential=must-not-persist"}`)...))
 	restored := trace.SpanContextFromContext(restoredContext)
 	require.Equal(t, traceID, restored.TraceID())
 	require.Equal(t, spanID, restored.SpanID())
@@ -46,5 +46,5 @@ func TestOutboxTraceContextRoundTrip(t *testing.T) {
 
 func TestExtractOutboxTraceContextIgnoresInvalidMetadata(t *testing.T) {
 	ctx := context.Background()
-	require.Empty(t, trace.SpanContextFromContext(extractOutboxTraceContext(ctx, []byte("invalid"))).TraceID())
+	require.Empty(t, trace.SpanContextFromContext(ExtractOutboxTraceContext(ctx, []byte("invalid"))).TraceID())
 }
