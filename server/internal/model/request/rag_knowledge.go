@@ -65,8 +65,8 @@ type CreateRAGRetrievalProfile struct {
 
 // RAGDocumentMutation 标识当前用户知识库中的来源。
 type RAGDocumentMutation struct {
-	KnowledgeBaseID uint `json:"knowledgeBaseId" binding:"required,gt=0"`
-	DocumentID      uint `json:"documentId" binding:"required,gt=0"`
+	KnowledgeBaseID uint `json:"knowledgeBaseId" form:"knowledgeBaseId" binding:"required,gt=0"`
+	DocumentID      uint `json:"documentId" form:"documentId" binding:"required,gt=0"`
 }
 
 // RebuildRAGKnowledgeBase 标识需要全量重建的知识库。

@@ -72,6 +72,17 @@ func TestRAGFileUploadRejectsOversizedAndUnsupportedDocuments(t *testing.T) {
 	})
 }
 
+func TestRAGDocumentMutationBindsQueryParameters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	apiContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	apiContext.Request = httptest.NewRequest(http.MethodGet, "/rag/chunks?knowledgeBaseId=12&documentId=34", nil)
+
+	var input request.RAGDocumentMutation
+	require.NoError(t, apiContext.ShouldBindQuery(&input))
+	require.Equal(t, uint(12), input.KnowledgeBaseID)
+	require.Equal(t, uint(34), input.DocumentID)
+}
+
 func TestRAGRetrievalProfileCreationIsAdminOnlyAndImmutable(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:rag-profile-api?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
