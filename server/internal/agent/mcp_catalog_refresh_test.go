@@ -38,10 +38,10 @@ func TestRefreshCatalogAtomicallyReplacesCompleteToolList(t *testing.T) {
 
 	require.NoError(t, registry.RefreshCatalog(t.Context(), server.Code))
 	require.True(t, client.closed)
-	require.Len(t, registry.CatalogTools(), 2)
-	_, oldExists := registry.CatalogTool("resources__old")
+	require.Len(t, registry.catalogTools(), 2)
+	_, oldExists := registry.catalogTool("resources__old")
 	require.False(t, oldExists)
-	first, exists := registry.CatalogTool("resources__page_one")
+	first, exists := registry.catalogTool("resources__page_one")
 	require.True(t, exists)
 	require.Len(t, first.Snapshot.DefinitionHash, 64)
 
@@ -78,7 +78,7 @@ func TestRefreshCatalogFailureKeepsLastSnapshotAndRedactsError(t *testing.T) {
 	}
 
 	require.Error(t, registry.RefreshCatalog(t.Context(), server.Code))
-	_, exists := registry.CatalogTool("resources__old")
+	_, exists := registry.catalogTool("resources__old")
 	require.True(t, exists)
 	var count int64
 	require.NoError(t, db.Model(&model.MCPTool{}).Where("mcp_server_code = ?", server.Code).Count(&count).Error)

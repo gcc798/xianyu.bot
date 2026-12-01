@@ -1,3 +1,4 @@
+// Command server 启动 HTTP API 服务及其后台基础设施。
 package main
 
 import (

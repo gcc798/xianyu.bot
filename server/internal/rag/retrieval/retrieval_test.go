@@ -71,7 +71,7 @@ func TestRewriteRAGQueries(t *testing.T) {
 }
 
 func TestRAGRerankerUsesConfiguredModelAndValidatesIDs(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		_, err := writer.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"[\"second\",\"first\"]"},"finish_reason":"stop"}]}`))
 		if err != nil {

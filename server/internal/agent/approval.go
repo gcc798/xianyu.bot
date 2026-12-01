@@ -164,7 +164,7 @@ func (s *Runner) approvalTool(_ context.Context, call *model.AgentRunTool) (agen
 		return implementation, func() {}, nil
 	}
 	registry := s.mcpRegistryOrDefault()
-	cached, exists := registry.CatalogTool(call.MCPServerCode + "__" + call.ToolName)
+	cached, exists := registry.catalogTool(call.MCPServerCode + "__" + call.ToolName)
 	if !exists {
 		return nil, func() {}, errApprovalCatalogChanged
 	}

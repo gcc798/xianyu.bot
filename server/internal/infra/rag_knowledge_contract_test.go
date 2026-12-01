@@ -218,7 +218,7 @@ func TestRAGTextBuildPipeline(t *testing.T) {
 	require.Equal(t, rag.BuildTaskClaimed, deleteClaim.State)
 	require.NoError(t, pipeline.ExecuteBuildTask(t.Context(), deleteClaim.Task))
 	require.NoError(t, taskStore.CompleteBuildTask(t.Context(), deleteClaim.Task.ID, "pipeline-delete-worker"))
-	cleanedIndexes, cleanedObjects, err := ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, nil, "", pgVectorProvider, time.Nanosecond)
+	cleanedIndexes, cleanedObjects, err := ragcleanup.ArtifactsOnce(t.Context(), db, vectorStore, nil, "", pgVectorProvider, time.Nanosecond)
 	require.NoError(t, err)
 	require.Equal(t, 1, cleanedIndexes)
 	require.Zero(t, cleanedObjects)

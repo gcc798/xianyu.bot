@@ -12,10 +12,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// agentEventMaxBytes 限制单个 Agent 事件的最大字节数。
 // EventPageSize 限制单批历史事件数量。
 const EventPageSize = 64
 
+// agentEventMaxBytes 限制单个 Agent 事件的最大字节数。
 const agentEventMaxBytes = 1 << 20
 
 // Event 表示推送给会话订阅者的 Agent 事件。

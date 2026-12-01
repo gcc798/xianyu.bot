@@ -64,7 +64,7 @@ func TestMCPRoutingScaleRecallAndSchemaReduction(t *testing.T) {
 	require.GreaterOrEqual(t, float64(toolHits)/100, 0.95, "Tool Recall@20")
 	require.Zero(t, connections.Load())
 
-	fullSchemas, err := json.Marshal(registry.CatalogTools())
+	fullSchemas, err := json.Marshal(registry.catalogTools())
 	require.NoError(t, err)
 	routedSchemas, err := json.Marshal(sample.Tools)
 	require.NoError(t, err)

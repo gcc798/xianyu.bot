@@ -1,3 +1,4 @@
+// Package api 将 HTTP 请求转换为业务服务调用，并统一组织响应。
 package api
 
 import (

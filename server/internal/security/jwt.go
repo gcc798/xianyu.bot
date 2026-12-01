@@ -34,18 +34,18 @@ func NewJWT(settings config.JWT) (*JWT, error) {
 }
 
 var (
-	// TokenValid 表示令牌未通过最终有效性检查。
-	TokenValid = errors.New("未知错误")
-	// TokenExpired 表示令牌已超过有效期。
-	TokenExpired = errors.New("token已过期")
-	// TokenNotValidYet 表示令牌尚未到生效时间。
-	TokenNotValidYet = errors.New("token尚未激活")
-	// TokenMalformed 表示输入不符合 JWT 格式。
-	TokenMalformed = errors.New("这不是一个token")
-	// TokenSignatureInvalid 表示令牌签名校验失败。
-	TokenSignatureInvalid = errors.New("无效签名")
-	// TokenInvalid 表示令牌因其他校验错误不可用。
-	TokenInvalid = errors.New("无法处理此token")
+	// ErrTokenValid 表示令牌未通过最终有效性检查。
+	ErrTokenValid = errors.New("未知错误")
+	// ErrTokenExpired 表示令牌已超过有效期。
+	ErrTokenExpired = errors.New("token已过期")
+	// ErrTokenNotValidYet 表示令牌尚未到生效时间。
+	ErrTokenNotValidYet = errors.New("token尚未激活")
+	// ErrTokenMalformed 表示输入不符合 JWT 格式。
+	ErrTokenMalformed = errors.New("这不是一个token")
+	// ErrTokenSignatureInvalid 表示令牌签名校验失败。
+	ErrTokenSignatureInvalid = errors.New("无效签名")
+	// ErrTokenInvalid 表示令牌因其他校验错误不可用。
+	ErrTokenInvalid = errors.New("无法处理此token")
 	// tokenRefresh 合并同一旧令牌触发的并发刷新请求。
 	tokenRefresh singleflight.Group
 )
@@ -84,22 +84,22 @@ func (j *JWT) CreateTokenByOldToken(oldToken string, claims request.CustomClaims
 
 // ParseToken 验证 tokenString 并返回业务声明及稳定的领域错误。
 func (j *JWT) ParseToken(tokenString string) (*request.CustomClaims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &request.CustomClaims{}, func(token *jwt.Token) (any, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &request.CustomClaims{}, func(_ *jwt.Token) (any, error) {
 		return j.signingKey, nil
 	})
 
 	if err != nil {
 		switch {
 		case errors.Is(err, jwt.ErrTokenExpired):
-			return nil, TokenExpired
+			return nil, ErrTokenExpired
 		case errors.Is(err, jwt.ErrTokenMalformed):
-			return nil, TokenMalformed
+			return nil, ErrTokenMalformed
 		case errors.Is(err, jwt.ErrTokenSignatureInvalid):
-			return nil, TokenSignatureInvalid
+			return nil, ErrTokenSignatureInvalid
 		case errors.Is(err, jwt.ErrTokenNotValidYet):
-			return nil, TokenNotValidYet
+			return nil, ErrTokenNotValidYet
 		default:
-			return nil, TokenInvalid
+			return nil, ErrTokenInvalid
 		}
 	}
 	if token != nil {
@@ -107,7 +107,7 @@ func (j *JWT) ParseToken(tokenString string) (*request.CustomClaims, error) {
 			return claims, nil
 		}
 	}
-	return nil, TokenValid
+	return nil, ErrTokenValid
 }
 
 // ExpiresIn 返回令牌有效期。

@@ -31,21 +31,21 @@ func TestMCPCatalogLoadsSnapshotAndAppliesPolicy(t *testing.T) {
 
 	registry := NewMCPRegistry(db)
 	require.NoError(t, registry.LoadCatalog(t.Context()))
-	tools := registry.CatalogTools()
+	tools := registry.catalogTools()
 	require.Len(t, tools, 1)
 	require.Equal(t, "resources__keep", tools[0].Code())
 	require.Len(t, registry.CachedTools("resources"), 1)
 
 	tools[0].Snapshot.Name = "mutated"
 	tools[0].Remote.InputSchema.Properties["mutated"] = true
-	loaded, ok := registry.CatalogTool("resources__keep")
+	loaded, ok := registry.catalogTool("resources__keep")
 	require.True(t, ok)
 	require.Equal(t, "keep", loaded.Snapshot.Name)
 	require.NotContains(t, loaded.Remote.InputSchema.Properties, "mutated")
 
 	restarted := NewMCPRegistry(db)
 	require.NoError(t, restarted.LoadCatalog(t.Context()))
-	_, ok = restarted.CatalogTool("resources__keep")
+	_, ok = restarted.catalogTool("resources__keep")
 	require.True(t, ok)
 }
 

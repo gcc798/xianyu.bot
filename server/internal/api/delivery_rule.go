@@ -18,7 +18,7 @@ func NewDeliveryRuleAPI(svc *service.Service) *DeliveryRuleAPI {
 	return &DeliveryRuleAPI{svc: svc}
 }
 
-// ListDeliveryRules 分页获取发货规则
+// List 分页查询当前用户的发货规则。
 // @Tags XyDeliveryRule
 // @Summary 分页获取发货规则
 // @Security ApiKeyAuth
@@ -40,7 +40,7 @@ func (a *DeliveryRuleAPI) List(c *gin.Context) {
 	response.OkWithDetailed(response.PageResult{List: list, Total: total, Page: input.Page, PageSize: input.PageSize}, "获取成功", c)
 }
 
-// SaveDeliveryRule 创建或更新发货规则
+// Save 为当前用户创建或更新发货规则。
 // @Tags XyDeliveryRule
 // @Summary 创建或更新发货规则
 // @Security ApiKeyAuth
@@ -62,7 +62,7 @@ func (a *DeliveryRuleAPI) Save(c *gin.Context) {
 	response.OkWithMessage("保存成功", c)
 }
 
-// DeleteDeliveryRule 删除发货规则
+// Delete 删除当前用户指定的发货规则。
 // @Tags XyDeliveryRule
 // @Summary 删除发货规则
 // @Security ApiKeyAuth
@@ -83,7 +83,7 @@ func (a *DeliveryRuleAPI) Delete(c *gin.Context) {
 	response.OkWithMessage("删除成功", c)
 }
 
-// ImportResources 导入加密卡密库存
+// ImportResources 导入并加密保存卡密库存。
 func (a *DeliveryRuleAPI) ImportResources(c *gin.Context) {
 	var input xyRequest.ImportDeliveryResources
 	if err := c.ShouldBindJSON(&input); err != nil {

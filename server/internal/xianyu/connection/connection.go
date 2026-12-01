@@ -1,3 +1,4 @@
+// Package connection 管理闲鱼 WebSocket 连接及请求响应关联。
 package connection
 
 import (

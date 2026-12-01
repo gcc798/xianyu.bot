@@ -33,7 +33,7 @@ type PageInfo struct {
 	Keyword    string `json:"keyword" form:"keyword"` // Keyword 是列表模糊检索关键词。
 }
 
-// GetById 标识一个使用整数主键的目标记录。
-type GetById struct {
+// GetByID 标识一个使用整数主键的目标记录。
+type GetByID struct {
 	ID int `json:"id" form:"id"` // ID 是目标记录主键。
 }

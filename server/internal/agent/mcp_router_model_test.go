@@ -61,11 +61,11 @@ func TestRouteMCPToolsExpandsOnUnknownAndComplexSelection(t *testing.T) {
 	require.Len(t, route.Tools, 30)
 	require.NotContains(t, route.Codes, "invented")
 
-	complex := &routeTestModel{responses: []string{
+	complexModel := &routeTestModel{responses: []string{
 		`{"mcp_codes":["mcp_1"],"confidence":0.9}`,
 		`{"tool_codes":["mcp_1__tool_3"],"confidence":0.9}`,
 	}}
-	route, err = routeMCPTools(t.Context(), complex, newAgentHarness(model.DefaultAgentConfig()), registry, 7, "先处理资料，同时发送结果，然后继续检查", nil)
+	route, err = routeMCPTools(t.Context(), complexModel, newAgentHarness(model.DefaultAgentConfig()), registry, 7, "先处理资料，同时发送结果，然后继续检查", nil)
 	require.NoError(t, err)
 	require.True(t, route.Expanded)
 	require.Greater(t, len(route.Tools), 1)

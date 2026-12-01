@@ -136,8 +136,9 @@ var telegramSecretPattern = regexp.MustCompile(`(?i)\b(api[_-]?hash|api[_-]?key|
 
 // SyncTelegramSources 从 Telegram MCP 同步来源目录。
 func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.TelegramDialog, error) {
+	// 1：按 MCP 分页读取完整来源目录，避免只同步首页会话。
 	registry := s.telegramRegistry()
-	cached, exists := registry.CatalogTool("telegram__dialog_list")
+	cached, exists := registry.catalogTool("telegram__dialog_list")
 	if !exists {
 		return nil, errors.New("Telegram MCP 未提供 dialog_list")
 	}
@@ -178,6 +179,7 @@ func (s *ResourceCatalog) SyncTelegramSources(ctx context.Context) ([]model.Tele
 		}
 	}
 	now := time.Now()
+	// 2：过滤不完整条目并按 Telegram ID 幂等更新本地目录。
 	for _, item := range response.Data.Dialogs {
 		if item.ID == 0 || strings.TrimSpace(item.Name) == "" {
 			continue
@@ -381,6 +383,7 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 		saveFailure(telegramTaskFailureFromError(stage, 0, code, err))
 	}
 	task.ErrorMessage, task.ErrorCode, task.ErrorStage = "", "", ""
+	// 1：重置本次运行的错误与计数，并按任务模式解析来源范围。
 	task.FailureCount, task.FailureDetails = 0, []model.TelegramTaskFailure{}
 	task.CompletedAt = nil
 	sourceIDs := task.SourceDialogIDs
@@ -404,19 +407,21 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 			return
 		}
 	}
+	// 2：只查询合规状态允许的来源，并确认所需 Telegram 工具可用。
 	var sources []model.TelegramDialog
 	if err := s.db.WithContext(ctx).Where("id IN ? AND status = ? AND resource_compliance_status = ?", sourceIDs, "normal", "allowed").Find(&sources).Error; err != nil {
 		fail("来源准备", "database_query_failed", err)
 		return
 	}
 	registry := s.telegramRegistry()
-	searchCached, searchExists := registry.CatalogTool("telegram__message_search")
-	uploadCached, uploadExists := registry.CatalogTool("telegram__telegram_upload")
+	searchCached, searchExists := registry.catalogTool("telegram__message_search")
+	uploadCached, uploadExists := registry.catalogTool("telegram__telegram_upload")
 	if !searchExists || !uploadExists {
 		fail("MCP 工具发现", "mcp_tool_unavailable", errors.New("Telegram MCP 缺少消息检索或文件交付工具"))
 		return
 	}
 	found, completed := 0, 0
+	// 3：逐来源检索并交付文件；取消或单条失败不会伪装成完整成功。
 	for _, source := range sources {
 		if found >= task.MaxDownloads || telegramTaskCancelled(ctx, s.db, task.ID) {
 			break
@@ -579,6 +584,7 @@ func (s *ResourceCatalog) runTelegramTask(ctx context.Context, task model.Telegr
 	if ctx.Err() != nil {
 		return
 	}
+	// 4：根据取消、失败和完成数量确定终态，再保存本次采集统计。
 	status := "completed"
 	if telegramTaskCancelled(ctx, s.db, task.ID) {
 		status = "cancelled"

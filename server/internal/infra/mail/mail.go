@@ -1,3 +1,4 @@
+// Package mail 提供服务端邮件发送能力及其配置适配。
 package mail
 
 import (

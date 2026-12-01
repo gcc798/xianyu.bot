@@ -1,3 +1,4 @@
+// Package config 加载并校验服务、存储和外部依赖配置。
 package config
 
 import (

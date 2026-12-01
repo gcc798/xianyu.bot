@@ -101,7 +101,7 @@ func (s *Runner) ToolCatalog(_ context.Context) []ToolCatalogEntry {
 		}
 	}
 	mcpRegistry := s.mcpRegistryOrDefault()
-	for _, cached := range mcpRegistry.CatalogTools() {
+	for _, cached := range mcpRegistry.catalogTools() {
 		if cached.Remote.Name == "telegram_upload" {
 			continue
 		}
@@ -289,7 +289,7 @@ func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunRes
 	if err != nil {
 		return s.failRun(ctx, run, harness, started, "tool_setup_failed", err)
 	}
-	if len(mcpRegistry.CatalogTools()) > 0 {
+	if len(mcpRegistry.catalogTools()) > 0 {
 		s.publish(run.SessionID, "tool.routed", map[string]any{
 			"runId": run.ID, "mcpCodes": route.MCPs, "toolCodes": route.Codes,
 			"strategy": route.Strategy, "expanded": route.Expanded, "reason": route.Reason,

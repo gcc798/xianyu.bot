@@ -244,18 +244,19 @@ func (s *RAGTaskStore) CreateCustomerReplyTaskInTransaction(ctx context.Context,
 	return task, true, nil
 }
 
-type customerReplyTaskClaim struct {
-	State rag.CustomerReplyTaskClaimState
-	Task  model.CustomerReplyTask
+// CustomerReplyTaskClaim 保存客服任务领取结果及对应任务快照。
+type CustomerReplyTaskClaim struct {
+	State rag.CustomerReplyTaskClaimState // 领取状态，区分成功、重复和租约占用。
+	Task  model.CustomerReplyTask         // 数据库中与消息标识匹配的任务快照。
 }
 
 // ClaimCustomerReplyTask 原子领取任务并确认 Outbox 消息中的消息 ID 与数据库事实一致。
-func (s *RAGTaskStore) ClaimCustomerReplyTask(ctx context.Context, taskID, messageID int64, workerID string, lease time.Duration) (customerReplyTaskClaim, error) {
+func (s *RAGTaskStore) ClaimCustomerReplyTask(ctx context.Context, taskID, messageID int64, workerID string, lease time.Duration) (CustomerReplyTaskClaim, error) {
 	if taskID <= 0 || messageID <= 0 {
-		return customerReplyTaskClaim{}, rag.ErrInvalidRequest
+		return CustomerReplyTaskClaim{}, rag.ErrInvalidRequest
 	}
 	if err := validateLeaseOwner(workerID, lease); err != nil {
-		return customerReplyTaskClaim{}, err
+		return CustomerReplyTaskClaim{}, err
 	}
 	var task model.CustomerReplyTask
 	result := s.db.WithContext(ctx).Raw(`UPDATE xy_customer_reply_tasks
@@ -269,23 +270,23 @@ func (s *RAGTaskStore) ClaimCustomerReplyTask(ctx context.Context, taskID, messa
 		model.CustomerReplyTaskPending, model.CustomerReplyTaskRunning,
 	).Scan(&task)
 	if result.Error != nil {
-		return customerReplyTaskClaim{}, fmt.Errorf("领取客服建议任务: %w", result.Error)
+		return CustomerReplyTaskClaim{}, fmt.Errorf("领取客服建议任务: %w", result.Error)
 	}
 	if result.RowsAffected == 1 {
-		return customerReplyTaskClaim{State: rag.CustomerReplyTaskClaimed, Task: task}, nil
+		return CustomerReplyTaskClaim{State: rag.CustomerReplyTaskClaimed, Task: task}, nil
 	}
 	if err := s.db.WithContext(ctx).Raw(`SELECT * FROM xy_customer_reply_tasks WHERE id = ?`, taskID).Scan(&task).Error; err != nil {
-		return customerReplyTaskClaim{}, fmt.Errorf("读取客服建议任务状态: %w", err)
+		return CustomerReplyTaskClaim{}, fmt.Errorf("读取客服建议任务状态: %w", err)
 	}
 	if task.ID == 0 {
-		return customerReplyTaskClaim{}, gorm.ErrRecordNotFound
+		return CustomerReplyTaskClaim{}, gorm.ErrRecordNotFound
 	}
 	if int64(task.MessageID) != messageID {
-		return customerReplyTaskClaim{}, fmt.Errorf("%w: 客服任务消息与数据库任务不匹配", rag.ErrInvalidRequest)
+		return CustomerReplyTaskClaim{}, fmt.Errorf("%w: 客服任务消息与数据库任务不匹配", rag.ErrInvalidRequest)
 	}
 	if task.CancelRequested || task.Status == model.CustomerReplyTaskCancelled || task.Status == model.CustomerReplyTaskFailed ||
 		task.Status == model.CustomerReplyTaskReady || task.Status == model.CustomerReplyTaskNeedsHuman {
-		return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+		return CustomerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
 	}
 	if task.Status == model.CustomerReplyTaskRunning {
 		if task.AttemptCount >= task.MaxAttempts && task.LeaseExpiresAt != nil && !task.LeaseExpiresAt.After(time.Now()) {
@@ -295,31 +296,31 @@ func (s *RAGTaskStore) ClaimCustomerReplyTask(ctx context.Context, taskID, messa
 				WHERE id = ? AND status = ? AND attempt_count >= max_attempts AND lease_expires_at <= ?`,
 				model.CustomerReplyTaskFailed, "attempts_exhausted", task.ID, model.CustomerReplyTaskRunning, time.Now().UTC())
 			if result.Error != nil {
-				return customerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
+				return CustomerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
 			}
 			if result.RowsAffected == 1 {
 				task.Status = model.CustomerReplyTaskFailed
 				task.ErrorCode = "attempts_exhausted"
 				task.LeaseOwner = ""
 				task.LeaseExpiresAt = nil
-				return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+				return CustomerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
 			}
 		}
-		return customerReplyTaskClaim{State: rag.CustomerReplyTaskBusy, Task: task}, nil
+		return CustomerReplyTaskClaim{State: rag.CustomerReplyTaskBusy, Task: task}, nil
 	}
 	if task.AttemptCount >= task.MaxAttempts {
 		result := s.db.WithContext(ctx).Model(&model.CustomerReplyTask{}).Where("id = ? AND status = ?", task.ID, model.CustomerReplyTaskPending).
 			Updates(map[string]any{"status": model.CustomerReplyTaskFailed, "error_code": "attempts_exhausted", "completed_at": time.Now().UTC()})
 		if result.Error != nil {
-			return customerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
+			return CustomerReplyTaskClaim{}, fmt.Errorf("结束超出尝试次数的客服任务: %w", result.Error)
 		}
 		if result.RowsAffected == 1 {
 			task.Status = model.CustomerReplyTaskFailed
 			task.ErrorCode = "attempts_exhausted"
 		}
-		return customerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
+		return CustomerReplyTaskClaim{State: rag.CustomerReplyTaskDuplicate, Task: task}, nil
 	}
-	return customerReplyTaskClaim{}, fmt.Errorf("客服建议任务处于不可领取状态 %q", task.Status)
+	return CustomerReplyTaskClaim{}, fmt.Errorf("客服建议任务处于不可领取状态 %q", task.Status)
 }
 
 // LoadCustomerReplyMessage 只返回任务 owner、账号及会话均匹配的入站文本。

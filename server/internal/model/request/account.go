@@ -1,3 +1,4 @@
+// Package request 定义 HTTP API 使用的请求参数和校验结构。
 package request
 
 // AccountSearch 描述账号列表的分页与筛选条件。

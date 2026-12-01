@@ -193,7 +193,7 @@ func TestMCPRuntimeKeepsAnyNumberAndSweepsOnlyIdleConnections(t *testing.T) {
 	registry.healthClient = func(model.MCPServer) (mcpHealthClient, error) { return new(healthTestClient), nil }
 	_, err = registry.CheckHealth(t.Context(), "bulk_0")
 	require.NoError(t, err)
-	_ = registry.CatalogTools()
+	_ = registry.catalogTools()
 	connection.mu.Lock()
 	require.True(t, connection.lastUsedAt.Equal(lastUsedAt))
 	connection.mu.Unlock()

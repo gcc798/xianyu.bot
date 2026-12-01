@@ -129,7 +129,7 @@ func (w *Worker) runArtifactCleanup(ctx context.Context) error {
 		artifactRetention = 30 * 24 * time.Hour
 	)
 	for {
-		indexes, objects, err := ragcleanup.CleanupArtifactsOnce(
+		indexes, objects, err := ragcleanup.ArtifactsOnce(
 			ctx, w.db, w.vectorStore, w.objectStore, w.objectBucket, w.vectorProvider, artifactRetention,
 		)
 		if err != nil && !errors.Is(err, context.Canceled) {

@@ -66,7 +66,7 @@ func TestAgentRunnerApprovesResourceAcquisitionWithoutPersistingDeliveryToken(t 
 	require.NoError(t, db.Create(&remote).Error)
 	registry := NewMCPRegistry(db)
 	require.NoError(t, registry.LoadCatalog(t.Context()))
-	cached, exists := registry.CatalogTool("resources__resource_acquire")
+	cached, exists := registry.catalogTool("resources__resource_acquire")
 	require.True(t, exists)
 	require.NoError(t, db.Model(&call).Update("catalog_hash", mcpCatalogHash(cached.Server, cached.Remote)).Error)
 	registry.runtimeConnect = func(context.Context, model.MCPServer) (connectedMCPClient, error) { return client, nil }
@@ -110,7 +110,7 @@ func TestAgentRunnerRejectsApprovalAfterMCPCatalogChange(t *testing.T) {
 	require.NoError(t, db.Create(&stored).Error)
 	registry := NewMCPRegistry(db)
 	require.NoError(t, registry.LoadCatalog(t.Context()))
-	cached, exists := registry.CatalogTool("writer__write")
+	cached, exists := registry.catalogTool("writer__write")
 	require.True(t, exists)
 	session := model.AgentSession{OwnerID: 11, Title: "目录变化审批"}
 	require.NoError(t, db.Create(&session).Error)

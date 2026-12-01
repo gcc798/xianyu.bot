@@ -244,7 +244,7 @@ func (s *ResourceCatalog) CancelTask(ctx context.Context, ownerID, taskID uint) 
 	if registry == nil {
 		registry = NewMCPRegistry(s.db)
 	}
-	cached, exists := registry.CatalogTool(task.MCPServerCode + "__task_cancel")
+	cached, exists := registry.catalogTool(task.MCPServerCode + "__task_cancel")
 	if !exists {
 		return model.ResourceTask{}, errors.New("MCP 能力暂不可用")
 	}

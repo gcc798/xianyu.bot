@@ -1,3 +1,4 @@
+// Package retrieval 根据知识库范围检索证据并生成可追溯的回答结果。
 package retrieval
 
 import (

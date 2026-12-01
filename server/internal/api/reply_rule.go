@@ -18,7 +18,7 @@ func NewReplyRuleAPI(svc *service.Service) *ReplyRuleAPI {
 	return &ReplyRuleAPI{svc: svc}
 }
 
-// ListReplyRules 分页获取回复规则
+// List 分页查询当前用户的回复规则。
 // @Tags XyReplyRule
 // @Summary 分页获取回复规则
 // @Security ApiKeyAuth
@@ -40,7 +40,7 @@ func (a *ReplyRuleAPI) List(c *gin.Context) {
 	response.OkWithDetailed(response.PageResult{List: list, Total: total, Page: input.Page, PageSize: input.PageSize}, "获取成功", c)
 }
 
-// SaveReplyRule 创建或更新回复规则
+// Save 为当前用户创建或更新回复规则。
 // @Tags XyReplyRule
 // @Summary 创建或更新回复规则
 // @Security ApiKeyAuth
@@ -62,7 +62,7 @@ func (a *ReplyRuleAPI) Save(c *gin.Context) {
 	response.OkWithMessage("保存成功", c)
 }
 
-// DeleteReplyRule 删除回复规则
+// Delete 删除当前用户指定的回复规则。
 // @Tags XyReplyRule
 // @Summary 删除回复规则
 // @Security ApiKeyAuth

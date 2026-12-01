@@ -1,3 +1,4 @@
+// Package xianyutool 将闲鱼业务查询和受审批写操作注册为 Agent 工具。
 package xianyutool
 
 import (

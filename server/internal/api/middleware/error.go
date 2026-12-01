@@ -1,3 +1,4 @@
+// Package middleware 提供 HTTP 请求的鉴权、错误处理和请求上下文中间件。
 package middleware
 
 import (

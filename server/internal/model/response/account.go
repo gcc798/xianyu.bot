@@ -1,3 +1,4 @@
+// Package response 定义 HTTP API 返回的业务视图和分页结构。
 package response
 
 // LoginStatus 描述闲鱼账号登录结果与凭据变化。

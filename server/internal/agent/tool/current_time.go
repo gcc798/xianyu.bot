@@ -1,3 +1,4 @@
+// Package agenttool 定义 Agent 本地工具契约及内置工具实现。
 package agenttool
 
 import (

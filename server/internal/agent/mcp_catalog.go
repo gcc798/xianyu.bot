@@ -39,8 +39,8 @@ func (r *MCPRegistry) LoadCatalog(ctx context.Context) error {
 	return nil
 }
 
-// CatalogTools 返回当前内存目录的顶层副本，查询不会连接 MCP。
-func (r *MCPRegistry) CatalogTools() []mcpCatalogTool {
+// catalogTools 返回当前内存目录的顶层副本，查询不会连接 MCP。
+func (r *MCPRegistry) catalogTools() []mcpCatalogTool {
 	snapshot := r.catalog.Load()
 	if snapshot == nil {
 		return nil
@@ -52,8 +52,8 @@ func (r *MCPRegistry) CatalogTools() []mcpCatalogTool {
 	return result
 }
 
-// CatalogTool 按 Agent 工具编码读取当前目录定义。
-func (r *MCPRegistry) CatalogTool(code string) (mcpCatalogTool, bool) {
+// catalogTool 按 Agent 工具编码读取当前目录定义。
+func (r *MCPRegistry) catalogTool(code string) (mcpCatalogTool, bool) {
 	snapshot := r.catalog.Load()
 	if snapshot == nil {
 		return mcpCatalogTool{}, false
@@ -75,7 +75,7 @@ func cloneCatalogTool(tool mcpCatalogTool) mcpCatalogTool {
 // CachedTools 返回指定 MCP 的安全缓存工具投影。
 func (r *MCPRegistry) CachedTools(serverCode string) []model.MCPTool {
 	result := make([]model.MCPTool, 0)
-	for _, tool := range r.CatalogTools() {
+	for _, tool := range r.catalogTools() {
 		if tool.Server.Code == serverCode {
 			result = append(result, tool.Snapshot)
 		}

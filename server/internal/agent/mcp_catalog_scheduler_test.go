@@ -51,10 +51,10 @@ func TestRefreshDueCatalogsBoundsConcurrencyAndIsolatesFailure(t *testing.T) {
 	require.Error(t, registry.refreshDueCatalogs(t.Context(), 2))
 	require.EqualValues(t, 3, calls.Load())
 	require.LessOrEqual(t, maximum.Load(), int64(2))
-	require.Len(t, registry.CatalogTools(), 2)
+	require.Len(t, registry.catalogTools(), 2)
 	require.Error(t, registry.refreshDueCatalogs(t.Context(), 2))
 	require.EqualValues(t, 4, calls.Load(), "TTL 内只重试上次失败的服务")
-	_ = registry.CatalogTools()
+	_ = registry.catalogTools()
 	require.EqualValues(t, 4, calls.Load())
 
 	var available int64

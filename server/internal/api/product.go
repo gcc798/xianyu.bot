@@ -49,7 +49,7 @@ func (a *ProductAPI) List(c *gin.Context) {
 // @Success 200 {object} response.Response{data=response.Product,msg=string} "获取成功"
 // @Router /xy/product/detail [get]
 func (a *ProductAPI) Detail(c *gin.Context) {
-	var input xyRequest.GetById
+	var input xyRequest.GetByID
 	if err := c.ShouldBindQuery(&input); err != nil || input.ID <= 0 {
 		response.FailWithMessage("商品 ID 无效", c)
 		return

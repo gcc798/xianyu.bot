@@ -1,3 +1,4 @@
+// Package router 注册 HTTP API 路由并组合鉴权与中间件。
 package router
 
 import (

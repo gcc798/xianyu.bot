@@ -124,7 +124,7 @@ func TestMCPConfigChangeImmediatelyInvalidatesCatalog(t *testing.T) {
 	require.NoError(t, db.Create(&tool).Error)
 	registry := NewMCPRegistry(db)
 	require.NoError(t, registry.LoadCatalog(t.Context()))
-	_, exists := registry.CatalogTool("resources__search")
+	_, exists := registry.catalogTool("resources__search")
 	require.True(t, exists)
 
 	input := validMCPInput()
@@ -134,7 +134,7 @@ func TestMCPConfigChangeImmediatelyInvalidatesCatalog(t *testing.T) {
 	input.DisabledTools = []string{"search"}
 	service := NewAIConfig(db, registry)
 	require.NoError(t, service.UpdateMCPServer(t.Context(), server.ID, input))
-	_, exists = registry.CatalogTool("resources__search")
+	_, exists = registry.catalogTool("resources__search")
 	require.False(t, exists)
 	var stored model.MCPServer
 	require.NoError(t, db.First(&stored, server.ID).Error)

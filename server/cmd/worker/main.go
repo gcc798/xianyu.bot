@@ -1,3 +1,4 @@
+// Command worker 启动异步任务消费者及其依赖服务。
 package main
 
 import (

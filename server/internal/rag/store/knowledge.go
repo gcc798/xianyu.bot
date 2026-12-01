@@ -1,3 +1,4 @@
+// Package store 负责 RAG 知识库、索引版本和任务数据的持久化操作。
 package store
 
 import (
@@ -470,6 +471,7 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 			return RAGTextBuild{}, fmt.Errorf("%w: 商品知识库至少需要绑定一个商品", rag.ErrInvalidRequest)
 		}
 	}
+	// 1：确认来源和文件参数有效后，在事务外上传对象，避免网络调用占用数据库锁。
 	key := fmt.Sprintf("rag/%d/%d/%s", ownerID, knowledgeBaseID, uuid.NewString())
 	if err := ensureRAGBucket(ctx, objectStore, bucket); err != nil {
 		return RAGTextBuild{}, err
@@ -477,6 +479,7 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 	if _, err := objectStore.PutObject(ctx, bucket, key, bytes.NewReader(content), int64(len(content)), minio.PutObjectOptions{ContentType: contentType}); err != nil {
 		return RAGTextBuild{}, fmt.Errorf("上传 RAG 原始文件: %w", err)
 	}
+	// 2：为事务失败或内容复用准备补偿清理，且不受请求取消影响。
 	cleanupObject := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -485,6 +488,7 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 	digest := ragDocumentDigest(content)
 	var build RAGTextBuild
 	reusedVersion := false
+	// 3：事务内重新锁定并授权知识库，处理版本复用或创建新的不可变文件快照。
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var kb model.RAGKnowledgeBase
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = 'active'", knowledgeBaseID)
@@ -572,6 +576,7 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 		if err := tx.Model(&document).Updates(map[string]any{"current_version_id": version.ID, "source_uri": fmt.Sprintf("rustfs://%s/%s", bucket, key), "status": "active", "deleted_at": nil}).Error; err != nil {
 			return fmt.Errorf("更新文件当前版本: %w", err)
 		}
+		// 4：创建 staging 索引清单和任务 Outbox，与文件版本一起原子提交。
 		index := model.RAGIndexVersion{ID: "idx-" + uuid.NewString(), KnowledgeBaseID: kb.ID, OwnerID: kbOwnerID, Provider: provider, EmbeddingModel: embeddingModel, Dimensions: dimensions, Distance: string(rag.DistanceCosine), PipelineVersion: ragPipelineVersion, State: string(rag.IndexStaging)}
 		if err := tx.Create(&index).Error; err != nil {
 			return fmt.Errorf("创建文件索引版本: %w", err)
@@ -593,6 +598,7 @@ func (s *RAGKnowledgeStore) CreateFileBuild(ctx context.Context, ownerID, knowle
 		cleanupObject()
 		return RAGTextBuild{}, err
 	}
+	// 5：内容版本复用时保留数据库中的原对象，删除本次重复上传的对象。
 	if reusedVersion {
 		cleanupObject()
 	}

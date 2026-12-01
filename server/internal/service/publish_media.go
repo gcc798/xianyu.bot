@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	_ "image/gif"  // 注册 GIF 解码器，供图片尺寸校验使用。
+	_ "image/jpeg" // 注册 JPEG 解码器，供图片尺寸校验使用。
+	_ "image/png"  // 注册 PNG 解码器，供图片尺寸校验使用。
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/gcc798/xianyu.bot/internal/model"
-	_ "golang.org/x/image/webp"
+	_ "golang.org/x/image/webp" // 注册 WebP 解码器，供图片尺寸校验使用。
 	"gorm.io/gorm"
 )
 

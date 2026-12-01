@@ -1,3 +1,4 @@
+// Package xianyu 组装闲鱼连接、协议处理和账号运行时。
 package xianyu
 
 import (

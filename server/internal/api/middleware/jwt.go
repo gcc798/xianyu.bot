@@ -26,7 +26,7 @@ func JWTAuth(jwtManager *security.JWT) gin.HandlerFunc {
 		// parseToken 解析token包含的信息
 		claims, err := jwtManager.ParseToken(token)
 		if err != nil {
-			if errors.Is(err, security.TokenExpired) {
+			if errors.Is(err, security.ErrTokenExpired) {
 				response.NoAuth("登录已过期，请重新登录", c)
 				security.ClearToken(c)
 				c.Abort()

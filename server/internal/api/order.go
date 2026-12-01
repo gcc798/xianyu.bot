@@ -47,7 +47,7 @@ func (a *OrderAPI) List(c *gin.Context) {
 // @Success 200 {object} response.Response{data=response.Order,msg=string} "获取成功"
 // @Router /xy/order/detail [get]
 func (a *OrderAPI) Detail(c *gin.Context) {
-	var input xyRequest.GetById
+	var input xyRequest.GetByID
 	if err := c.ShouldBindQuery(&input); err != nil || input.ID <= 0 {
 		response.FailWithMessage("订单 ID 无效", c)
 		return

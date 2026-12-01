@@ -190,7 +190,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 		_ = db.Unscoped().Delete(&knowledge).Error
 	})
 
-	deletedIndexes, deletedObjects, err := ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, objectStore, "missing-"+bucket, pgVectorProvider, time.Hour)
+	deletedIndexes, deletedObjects, err := ragcleanup.ArtifactsOnce(t.Context(), db, vectorStore, objectStore, "missing-"+bucket, pgVectorProvider, time.Hour)
 	require.Error(t, err, "RustFS 删除失败必须保留版本元数据以便下轮重试")
 	require.Zero(t, deletedIndexes)
 	require.Zero(t, deletedObjects)
@@ -198,7 +198,7 @@ func TestRAGOrphanObjectCleanupPreservesMetadataOnRustFSFailure(t *testing.T) {
 	require.NoError(t, db.Model(&model.RAGDocumentVersion{}).Where("id = ?", version.ID).Count(&retainedVersionCount).Error)
 	require.EqualValues(t, 1, retainedVersionCount)
 
-	deletedIndexes, deletedObjects, err = ragcleanup.CleanupArtifactsOnce(t.Context(), db, vectorStore, objectStore, bucket, pgVectorProvider, time.Hour)
+	deletedIndexes, deletedObjects, err = ragcleanup.ArtifactsOnce(t.Context(), db, vectorStore, objectStore, bucket, pgVectorProvider, time.Hour)
 	require.NoError(t, err)
 	require.Zero(t, deletedIndexes)
 	require.Equal(t, 1, deletedObjects)

@@ -1,3 +1,4 @@
+// Package cleanup 回收过期 RAG 索引和不再引用的文件对象。
 package cleanup
 
 import (
@@ -24,8 +25,8 @@ type ragStoredObject struct {
 	ObjectKey string `gorm:"column:object_key"` // ObjectKey 是 RustFS 中待回收的对象键。
 }
 
-// CleanupRAGArtifactsOnce 清理超出保留期的退休索引及不再被索引引用的旧文件对象。
-func CleanupArtifactsOnce(
+// ArtifactsOnce 清理超出保留期的退休索引及不再被索引引用的旧文件对象。
+func ArtifactsOnce(
 	ctx context.Context,
 	db *gorm.DB,
 	vectorStore rag.VectorStore,

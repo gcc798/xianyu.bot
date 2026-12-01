@@ -46,6 +46,13 @@ type ragPipelineSource struct {
 	ObjectKey   string `gorm:"column:object_key"`
 }
 
+// ragBuildChunks 保存同一来源转换出的向量记录和关键词记录。
+type ragBuildChunks struct {
+	vectorRecords   []rag.VectorRecord // 不包含父 Chunk 的向量记录。
+	keywordRows     []map[string]any   // 包含父子 Chunk 的关键词索引记录。
+	childChunkCount int                // 用于发布前核对向量索引中的子 Chunk 数量。
+}
+
 // RAGBuildPipeline 将不可变文档快照解析为 Chunk、向量和关键词记录，并原子发布完整索引。
 type RAGBuildPipeline struct {
 	db           *gorm.DB
@@ -59,8 +66,7 @@ type RAGBuildPipeline struct {
 	httpClient   *http.Client
 }
 
-// NewRAGBuildPipeline 固定本 Worker 使用的 Embedding 模型和批量参数。
-// NewBuildPipeline 使用入口初始化并注入的依赖创建文档构建 Pipeline。
+// NewBuildPipeline 校验并注入固定的 Embedding 配置及索引构建依赖。
 func NewBuildPipeline(db *gorm.DB, vectorStore rag.VectorStore, taskStore *ragstore.RAGTaskStore, settings config.Embedding, embedder embedding.Embedder, objectStore *minio.Client, objectBucket, tikaURL string) (*RAGBuildPipeline, error) {
 	if db == nil || vectorStore == nil || taskStore == nil || embedder == nil ||
 		strings.TrimSpace(settings.Model) == "" || settings.Dimensions <= 0 || settings.BatchSize <= 0 || settings.TimeoutSeconds <= 0 {
@@ -76,20 +82,70 @@ func NewBuildPipeline(db *gorm.DB, vectorStore rag.VectorStore, taskStore *ragst
 
 // ExecuteBuildTask 执行固定索引快照；仅完整写入并校验后切换在线版本。
 func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildTask) error {
-	// 1：读取 staging 索引、知识库和固定文档快照，避免构建期间混入后续修改。
+	// 1：读取固定索引快照及其来源，拒绝租约丢失或 Worker 模型配置不匹配。
+	index, kb, sources, err := p.loadBuildSnapshot(ctx, task)
+	if err != nil {
+		return err
+	}
+	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "parsing", 10); err != nil {
+		return err
+	}
+	// 2：使用不可变来源内容构造父子 Chunk，并为两种索引生成对应记录。
+	productIDs, err := p.buildProductIDs(ctx, kb, index.OwnerID)
+	if err != nil {
+		return err
+	}
+	chunks := ragBuildChunks{}
+	for _, source := range sources {
+		content, err := p.sourceContent(ctx, source)
+		if err != nil {
+			return err
+		}
+		sourceChunks, err := p.buildSourceChunks(index, kb, source, content, productIDs)
+		if err != nil {
+			return err
+		}
+		chunks.vectorRecords = append(chunks.vectorRecords, sourceChunks.vectorRecords...)
+		chunks.keywordRows = append(chunks.keywordRows, sourceChunks.keywordRows...)
+		chunks.childChunkCount += sourceChunks.childChunkCount
+	}
+	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "embedding", 35); err != nil {
+		return err
+	}
+	indexSpec := buildIndexSpec(index)
+	// 3：逐批生成并校验向量后写入 staging 索引，失败时不会切换在线版本。
+	if err := p.upsertChunkVectors(ctx, indexSpec, chunks.vectorRecords); err != nil {
+		return err
+	}
+	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "keyword_index", 80); err != nil {
+		return err
+	}
+	// 4：事务内保存关键词记录并核对向量数量，确保两路索引都完整。
+	if err := p.persistKeywordChunks(ctx, indexSpec, chunks); err != nil {
+		return err
+	}
+	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "publishing", 95); err != nil {
+		return err
+	}
+	// 5：所有索引记录通过校验后，才原子发布该版本。
+	return p.publishIndex(ctx, index, sources, int64(len(chunks.vectorRecords)))
+}
+
+// loadBuildSnapshot 读取租约对应的 staging 索引及固定来源；索引不再处于 staging 时视为租约丢失。
+func (p *RAGBuildPipeline) loadBuildSnapshot(ctx context.Context, task rag.BuildTask) (model.RAGIndexVersion, model.RAGKnowledgeBase, []ragPipelineSource, error) {
 	var index model.RAGIndexVersion
 	if err := p.db.WithContext(ctx).Where("id = ? AND state = ?", task.IndexVersionID, rag.IndexStaging).First(&index).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return rag.ErrTaskLeaseLost
+			return model.RAGIndexVersion{}, model.RAGKnowledgeBase{}, nil, rag.ErrTaskLeaseLost
 		}
-		return fmt.Errorf("加载 staging 索引版本: %w", err)
+		return model.RAGIndexVersion{}, model.RAGKnowledgeBase{}, nil, fmt.Errorf("加载 staging 索引版本: %w", err)
 	}
 	if index.EmbeddingModel != p.settings.Model || index.Dimensions != p.settings.Dimensions {
-		return fmt.Errorf("%w: Worker Embedding 配置与索引快照不一致", rag.ErrInvalidRequest)
+		return model.RAGIndexVersion{}, model.RAGKnowledgeBase{}, nil, fmt.Errorf("%w: Worker Embedding 配置与索引快照不一致", rag.ErrInvalidRequest)
 	}
 	var kb model.RAGKnowledgeBase
 	if err := p.db.WithContext(ctx).Where("id = ? AND owner_id = ? AND status = 'active'", index.KnowledgeBaseID, index.OwnerID).First(&kb).Error; err != nil {
-		return fmt.Errorf("加载构建知识库: %w", err)
+		return model.RAGIndexVersion{}, model.RAGKnowledgeBase{}, nil, fmt.Errorf("加载构建知识库: %w", err)
 	}
 	var sources []ragPipelineSource
 	if err := p.db.WithContext(ctx).Table("rag_index_documents AS snapshot").
@@ -98,92 +154,89 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 		Joins("JOIN rag_documents AS document ON document.id = version.document_id").
 		Where("snapshot.index_version_id = ? AND document.knowledge_base_id = ? AND document.owner_id = ? AND document.status = 'active'", index.ID, kb.ID, index.OwnerID).
 		Order("document.id, version.id").Scan(&sources).Error; err != nil {
-		return fmt.Errorf("读取索引文档快照: %w", err)
+		return model.RAGIndexVersion{}, model.RAGKnowledgeBase{}, nil, fmt.Errorf("读取索引文档快照: %w", err)
 	}
-	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "parsing", 10); err != nil {
-		return err
+	return index, kb, sources, nil
+}
+
+// buildProductIDs 读取商品知识库绑定；商品范围为空时拒绝构建，其他范围不添加商品过滤条件。
+func (p *RAGBuildPipeline) buildProductIDs(ctx context.Context, kb model.RAGKnowledgeBase, ownerID uint) ([]uint, error) {
+	if kb.Scope != string(rag.ScopeProduct) {
+		return nil, nil
 	}
-	// 2：将快照来源转换为父子 Chunk，同时生成语义一致的关键词索引记录。
-	chunks := make([]rag.VectorRecord, 0)
-	keywordRows := make([]map[string]any, 0)
-	childChunkCount := 0
 	var productIDs []uint
-	if kb.Scope == string(rag.ScopeProduct) {
-		if err := p.db.WithContext(ctx).Table("rag_knowledge_base_products").Where("knowledge_base_id = ? AND owner_id = ?", kb.ID, index.OwnerID).Order("product_id").Pluck("product_id", &productIDs).Error; err != nil {
-			return fmt.Errorf("读取知识库商品绑定: %w", err)
-		}
-		if len(productIDs) == 0 {
-			return fmt.Errorf("%w: 商品知识库没有绑定商品", rag.ErrInvalidRequest)
-		}
+	if err := p.db.WithContext(ctx).Table("rag_knowledge_base_products").Where("knowledge_base_id = ? AND owner_id = ?", kb.ID, ownerID).Order("product_id").Pluck("product_id", &productIDs).Error; err != nil {
+		return nil, fmt.Errorf("读取知识库商品绑定: %w", err)
 	}
-	for _, source := range sources {
-		content, err := p.sourceContent(ctx, source)
+	if len(productIDs) == 0 {
+		return nil, fmt.Errorf("%w: 商品知识库没有绑定商品", rag.ErrInvalidRequest)
+	}
+	return productIDs, nil
+}
+
+// buildSourceChunks 将单个不可变来源转换为带授权元数据的父子 Chunk 及关键词行。
+func (p *RAGBuildPipeline) buildSourceChunks(index model.RAGIndexVersion, kb model.RAGKnowledgeBase, source ragPipelineSource, content string, productIDs []uint) (ragBuildChunks, error) {
+	chunks := ragBuildChunks{}
+	sourceChunks := splitRAGText(content)
+	productIDsJSON, err := json.Marshal(productIDs)
+	if err != nil {
+		return ragBuildChunks{}, fmt.Errorf("编码 Chunk 商品绑定: %w", err)
+	}
+	scope := rag.ScopeType(kb.Scope)
+	for parentStart := 0; parentStart < len(sourceChunks); parentStart += ragParentChildren {
+		parentEnd := min(parentStart+ragParentChildren, len(sourceChunks))
+		parentID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s:%d:parent:%d", index.ID, source.VersionID, parentStart))).String()
+		parentAttributes, err := json.Marshal(map[string]string{"title": source.Title, "sourceType": source.SourceType, "kind": "parent"})
 		if err != nil {
-			return err
+			return ragBuildChunks{}, fmt.Errorf("编码父级 Chunk Metadata: %w", err)
 		}
-		sourceChunks := splitRAGText(content)
-		for parentStart := 0; parentStart < len(sourceChunks); parentStart += ragParentChildren {
-			parentEnd := min(parentStart+ragParentChildren, len(sourceChunks))
-			parentID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s:%d:parent:%d", index.ID, source.VersionID, parentStart))).String()
-			parentContent := strings.Join(sourceChunks[parentStart:parentEnd], "\n")
-			accountID := kb.AccountID
-			scope := rag.ScopeType(kb.Scope)
-			productIDsJSON, err := json.Marshal(productIDs)
-			if err != nil {
-				return fmt.Errorf("编码 Chunk 商品绑定: %w", err)
+		chunks.keywordRows = append(chunks.keywordRows, map[string]any{
+			"id": parentID, "knowledge_base_id": kb.ID, "document_id": source.DocumentID,
+			"document_version_id": source.VersionID, "index_version_id": index.ID,
+			"owner_id": index.OwnerID, "scope": scope, "account_id": kb.AccountID,
+			"product_ids": string(productIDsJSON), "parent_chunk_id": "", "source_uri": source.SourceURI,
+			"position": parentStart, "content": strings.Join(sourceChunks[parentStart:parentEnd], "\n"), "attributes": string(parentAttributes),
+		})
+		for position := parentStart; position < parentEnd; position++ {
+			chunkContent := sourceChunks[position]
+			chunkID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s:%d:%d", index.ID, source.VersionID, position))).String()
+			metadata := rag.ChunkMetadata{
+				OwnerID: index.OwnerID, KnowledgeBaseID: kb.ID, DocumentID: source.DocumentID,
+				DocumentVersionID: source.VersionID, IndexVersionID: index.ID, Scope: scope,
+				AccountID: kb.AccountID, ProductIDs: productIDs, ParentChunkID: parentID,
+				SourceURI: source.SourceURI, Position: position,
 			}
-			parentAttributes, err := json.Marshal(map[string]string{"title": source.Title, "sourceType": source.SourceType, "kind": "parent"})
-			if err != nil {
-				return fmt.Errorf("编码父级 Chunk Metadata: %w", err)
+			if err := metadata.Validate(); err != nil {
+				return ragBuildChunks{}, err
 			}
-			keywordRows = append(keywordRows, map[string]any{
-				"id": parentID, "knowledge_base_id": kb.ID, "document_id": source.DocumentID,
-				"document_version_id": source.VersionID, "index_version_id": index.ID,
-				"owner_id": index.OwnerID, "scope": scope, "account_id": accountID,
-				"product_ids": string(productIDsJSON), "parent_chunk_id": "", "source_uri": source.SourceURI,
-				"position": parentStart, "content": parentContent, "attributes": string(parentAttributes),
+			chunks.vectorRecords = append(chunks.vectorRecords, rag.VectorRecord{
+				Document: &schema.Document{ID: chunkID, Content: chunkContent, MetaData: map[string]any{"title": source.Title, "sourceType": source.SourceType}},
+				Metadata: metadata,
 			})
-			for position := parentStart; position < parentEnd; position++ {
-				chunkContent := sourceChunks[position]
-				chunkID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s:%d:%d", index.ID, source.VersionID, position))).String()
-				chunk := &schema.Document{
-					ID: chunkID, Content: chunkContent,
-					MetaData: map[string]any{"title": source.Title, "sourceType": source.SourceType},
-				}
-				metadata := rag.ChunkMetadata{
-					OwnerID: index.OwnerID, KnowledgeBaseID: kb.ID, DocumentID: source.DocumentID,
-					DocumentVersionID: source.VersionID, IndexVersionID: index.ID,
-					Scope: scope, AccountID: accountID, ProductIDs: productIDs,
-					ParentChunkID: parentID, SourceURI: source.SourceURI, Position: position,
-				}
-				record := rag.VectorRecord{Document: chunk, Metadata: metadata}
-				if err := metadata.Validate(); err != nil {
-					return err
-				}
-				chunks = append(chunks, record)
-				childChunkCount++
-				attributesJSON, err := json.Marshal(map[string]string{"title": source.Title, "sourceType": source.SourceType, "kind": "child"})
-				if err != nil {
-					return fmt.Errorf("编码子级 Chunk Metadata: %w", err)
-				}
-				keywordRows = append(keywordRows, map[string]any{
-					"id": chunkID, "knowledge_base_id": kb.ID, "document_id": source.DocumentID,
-					"document_version_id": source.VersionID, "index_version_id": index.ID,
-					"owner_id": index.OwnerID, "scope": scope, "account_id": accountID,
-					"product_ids": string(productIDsJSON), "parent_chunk_id": parentID, "source_uri": source.SourceURI,
-					"position": position, "content": chunkContent, "attributes": string(attributesJSON),
-				})
+			attributesJSON, err := json.Marshal(map[string]string{"title": source.Title, "sourceType": source.SourceType, "kind": "child"})
+			if err != nil {
+				return ragBuildChunks{}, fmt.Errorf("编码子级 Chunk Metadata: %w", err)
 			}
+			chunks.keywordRows = append(chunks.keywordRows, map[string]any{
+				"id": chunkID, "knowledge_base_id": kb.ID, "document_id": source.DocumentID,
+				"document_version_id": source.VersionID, "index_version_id": index.ID,
+				"owner_id": index.OwnerID, "scope": scope, "account_id": kb.AccountID,
+				"product_ids": string(productIDsJSON), "parent_chunk_id": parentID, "source_uri": source.SourceURI,
+				"position": position, "content": chunkContent, "attributes": string(attributesJSON),
+			})
+			chunks.childChunkCount++
 		}
 	}
-	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "embedding", 35); err != nil {
-		return err
-	}
-	// 3：逐批生成并校验向量后写入 staging 索引，失败时不会切换在线版本。
-	indexSpec := rag.IndexSpec{
-		ID: index.ID, Provider: index.Provider, EmbeddingModel: index.EmbeddingModel,
-		Dimensions: index.Dimensions, Distance: rag.DistanceMetric(index.Distance),
-	}
+	return chunks, nil
+}
+
+func buildIndexSpec(index model.RAGIndexVersion) rag.IndexSpec {
+	return rag.IndexSpec{ID: index.ID, Provider: index.Provider, EmbeddingModel: index.EmbeddingModel,
+		Dimensions: index.Dimensions, Distance: rag.DistanceMetric(index.Distance)}
+}
+
+// upsertChunkVectors 分批生成并验证 Embedding；任一批失败时保留 staging 状态，不发布索引。
+func (p *RAGBuildPipeline) upsertChunkVectors(ctx context.Context, indexSpec rag.IndexSpec, chunks []rag.VectorRecord) error {
 	if err := p.vectorStore.EnsureIndex(ctx, indexSpec); err != nil {
 		return fmt.Errorf("准备向量索引: %w", err)
 	}
@@ -210,20 +263,21 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 			return err
 		}
 	}
-	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "keyword_index", 80); err != nil {
-		return err
-	}
-	// 4：事务内保存关键词记录并核对向量数量，确保两路索引都完整。
-	if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for start := 0; start < len(keywordRows); start += p.settings.BatchSize {
-			end := min(start+p.settings.BatchSize, len(keywordRows))
+	return nil
+}
+
+// persistKeywordChunks 在单一事务内写入关键词记录，并核对向量数与子 Chunk 数量一致。
+func (p *RAGBuildPipeline) persistKeywordChunks(ctx context.Context, indexSpec rag.IndexSpec, chunks ragBuildChunks) error {
+	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for start := 0; start < len(chunks.keywordRows); start += p.settings.BatchSize {
+			end := min(start+p.settings.BatchSize, len(chunks.keywordRows))
 			if err := tx.Table("rag_chunks").Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "id"}},
 				DoUpdates: clause.AssignmentColumns([]string{
 					"knowledge_base_id", "document_id", "document_version_id", "index_version_id", "owner_id", "scope",
 					"account_id", "product_ids", "parent_chunk_id", "source_uri", "position", "content", "attributes",
 				}),
-			}).Create(keywordRows[start:end]).Error; err != nil {
+			}).Create(chunks.keywordRows[start:end]).Error; err != nil {
 				return fmt.Errorf("保存关键词 Chunk: %w", err)
 			}
 		}
@@ -231,18 +285,11 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 		if err != nil {
 			return err
 		}
-		if count != int64(len(chunks)) || len(chunks) != childChunkCount {
-			return fmt.Errorf("索引记录数校验失败: vector=%d child_chunks=%d", count, len(chunks))
+		if count != int64(len(chunks.vectorRecords)) || len(chunks.vectorRecords) != chunks.childChunkCount {
+			return fmt.Errorf("索引记录数校验失败: vector=%d child_chunks=%d", count, chunks.childChunkCount)
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "publishing", 95); err != nil {
-		return err
-	}
-	// 5：所有索引记录通过校验后，才原子发布该版本。
-	return p.publishIndex(ctx, index, sources, int64(len(chunks)))
+	})
 }
 
 // sourceContent 读取文本快照或从 RustFS 取回原文件，并将 Office/PDF 交由 Tika 提取文本。

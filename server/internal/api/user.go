@@ -128,7 +128,7 @@ func (b *UserAPI) GetUserList(c *gin.Context) {
 
 // DeleteUser 处理删除用户请求。
 func (b *UserAPI) DeleteUser(c *gin.Context) {
-	var input request.GetById
+	var input request.GetByID
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.FailWithMessage(err.Error(), c)
 		return
@@ -188,7 +188,7 @@ func (b *UserAPI) SetSelfInfo(c *gin.Context) {
 
 // GetUserInfo 处理当前用户信息查询请求。
 func (b *UserAPI) GetUserInfo(c *gin.Context) {
-	user, err := b.svc.User.GetUserInfo(security.GetUserUuid(c))
+	user, err := b.svc.User.GetUserInfo(security.GetUserUUID(c))
 	if err != nil {
 		response.FailWithMessage("获取失败", c)
 		return

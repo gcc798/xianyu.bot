@@ -1,3 +1,4 @@
+// Package protocol 解析和构造闲鱼消息、会话及同步协议数据。
 package protocol
 
 import (

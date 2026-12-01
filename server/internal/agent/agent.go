@@ -1,3 +1,4 @@
+// Package agent 提供 Agent 运行配置、会话执行及其工具治理能力。
 package agent
 
 import (

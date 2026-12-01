@@ -1,3 +1,4 @@
+// Package security 提供认证令牌、用户声明和凭据安全相关能力。
 package security
 
 import (
@@ -63,8 +64,8 @@ func GetUserID(c *gin.Context) uint {
 	return 0
 }
 
-// GetUserUuid 返回认证用户的 UUID，未认证时返回零值。
-func GetUserUuid(c *gin.Context) uuid.UUID {
+// GetUserUUID 返回认证用户的 UUID，未认证时返回零值。
+func GetUserUUID(c *gin.Context) uuid.UUID {
 	if claims := claims(c); claims != nil {
 		return claims.UUID
 	}

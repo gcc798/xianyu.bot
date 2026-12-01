@@ -75,7 +75,7 @@ type workflowDeliveryStub struct {
 	events  *workflowEventStub
 }
 
-func (s *workflowDeliveryStub) ListTasks(_ context.Context, ownerID uint, _ xyRequest.DeliveryTaskSearch) ([]xyResponse.DeliveryTask, int64, error) {
+func (s *workflowDeliveryStub) ListTasks(_ context.Context, _ uint, _ xyRequest.DeliveryTaskSearch) ([]xyResponse.DeliveryTask, int64, error) {
 	if s.calls == 0 {
 		return []xyResponse.DeliveryTask{{ID: 83, Status: "failed", LastError: "首次发货失败"}}, 1, nil
 	}

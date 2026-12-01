@@ -33,7 +33,7 @@ func DeclareRAGTopology(broker *infra.RabbitMQ, settings config.RabbitMQ) error 
 		return errors.New("RabbitMQ 重试 TTL 必须按短、中、长递增")
 	}
 
-	const millisecondsPerSecond = time.Second / time.Millisecond
+	const ttlMillisecondsPerSecond int64 = int64(time.Second / time.Millisecond)
 	queue := func(name string, arguments amqp.Table) infra.QueueDeclaration {
 		return infra.QueueDeclaration{Name: name, Durable: true, Arguments: arguments}
 	}
@@ -45,7 +45,7 @@ func DeclareRAGTopology(broker *infra.RabbitMQ, settings config.RabbitMQ) error 
 	}
 	retryQueueArgs := func(ttlSeconds int, routingKey string) amqp.Table {
 		return amqp.Table{
-			"x-message-ttl":          int64(ttlSeconds) * int64(millisecondsPerSecond),
+			"x-message-ttl":          int64(ttlSeconds) * ttlMillisecondsPerSecond,
 			"x-dead-letter-exchange": rag.RAGTaskExchange, "x-dead-letter-routing-key": routingKey,
 		}
 	}
