@@ -124,5 +124,12 @@ func run() error {
 	}
 	runner := agent.NewRunner(ctx, db, mcpRegistry, resources, events, localTools)
 	routes := router.New(api.New(svc, jwt, aiConfig, resources, sessions, runner, events))
-	return infra.RunServer(ctx, routes.Engine(jwt), settings.HTTP.Port)
+	readiness := func(checkCtx context.Context) error {
+		if err := db.WithContext(checkCtx).Exec("SELECT 1").Error; err != nil {
+			return err
+		}
+		return vectorStore.Health(checkCtx)
+	}
+	metrics := infra.OperationalMetricsHandler(db, nil, readiness)
+	return infra.RunServer(ctx, routes.Engine(jwt, metrics), settings.HTTP.Port)
 }

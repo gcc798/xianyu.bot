@@ -13,7 +13,7 @@ import (
 type ReadinessCheck func(context.Context) error
 
 // RunHealthServer 启动 Worker 存活与就绪探针，并随 ctx 取消优雅关闭。
-func RunHealthServer(ctx context.Context, port int, readiness ReadinessCheck) error {
+func RunHealthServer(ctx context.Context, port int, readiness ReadinessCheck, metrics ...http.Handler) error {
 	if port <= 0 {
 		return fmt.Errorf("Worker 健康端口必须大于零: %d", port)
 	}
@@ -21,7 +21,7 @@ func RunHealthServer(ctx context.Context, port int, readiness ReadinessCheck) er
 	zap.L().Info("RAG Worker 健康服务启动", zap.String("address", address))
 	server := &http.Server{
 		Addr:              address,
-		Handler:           healthHandler(readiness),
+		Handler:           healthHandler(readiness, metrics...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := runServer(ctx, server); err != nil {
@@ -31,7 +31,7 @@ func RunHealthServer(ctx context.Context, port int, readiness ReadinessCheck) er
 	return nil
 }
 
-func healthHandler(readiness ReadinessCheck) http.Handler {
+func healthHandler(readiness ReadinessCheck, metrics ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -53,5 +53,8 @@ func healthHandler(readiness ReadinessCheck) http.Handler {
 		writer.WriteHeader(http.StatusOK)
 		_, _ = writer.Write([]byte("ready"))
 	})
+	if len(metrics) > 0 && metrics[0] != nil {
+		mux.Handle("GET /metrics", metrics[0])
+	}
 	return mux
 }

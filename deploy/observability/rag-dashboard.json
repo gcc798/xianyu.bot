@@ -1,0 +1,55 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "依赖就绪",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "min(xianyu_rag_dependencies_ready)", "legendFormat": "ready" }],
+      "fieldConfig": { "defaults": { "min": 0, "max": 1 }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "任务与运行状态",
+      "gridPos": { "h": 9, "w": 18, "x": 6, "y": 0 },
+      "targets": [{ "expr": "xianyu_rag_records", "legendFormat": "{{kind}} / {{status}}" }]
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ 队列消息",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 9 },
+      "targets": [{ "expr": "xianyu_rag_rabbitmq_queue_messages", "legendFormat": "{{queue}}" }]
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ 消费者",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 9 },
+      "targets": [{ "expr": "xianyu_rag_rabbitmq_queue_consumers", "legendFormat": "{{queue}}" }]
+    },
+    {
+      "type": "timeseries",
+      "title": "索引版本",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 18 },
+      "targets": [{ "expr": "xianyu_rag_index_versions", "legendFormat": "{{provider}} / {{state}}" }]
+    },
+    {
+      "type": "timeseries",
+      "title": "进程内存",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 18 },
+      "targets": [
+        { "expr": "process_resident_memory_bytes", "legendFormat": "RSS" },
+        { "expr": "go_memstats_heap_inuse_bytes", "legendFormat": "Go heap" }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["xianyu", "rag"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timezone": "browser",
+  "title": "xianyu.bot RAG Operations",
+  "uid": "xianyu-rag-operations",
+  "version": 1
+}

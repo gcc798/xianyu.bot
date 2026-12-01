@@ -77,6 +77,13 @@ type RabbitTaskMessage struct {
 	Body       []byte // Body 只包含任务定位字段，不得承载凭据或完整原文。
 }
 
+// RabbitQueueStats 保存运维采集所需的非敏感队列深度和消费者数量。
+type RabbitQueueStats struct {
+	Name      string // Name 是固定声明的 RAG 队列名。
+	Messages  int    // Messages 是等待或未确认的消息数。
+	Consumers int    // Consumers 是当前队列消费者数。
+}
+
 // RabbitDelivery 是需要由 Worker 显式 Ack 或 Reject 的 AMQP 投递。
 type RabbitDelivery = amqp.Delivery
 
@@ -214,6 +221,28 @@ func (b *RabbitMQ) DeclareRAGTopology(settings config.RabbitMQ) error {
 		return fmt.Errorf("绑定客服建议死信队列: %w", err)
 	}
 	return nil
+}
+
+// RAGQueueStats 读取全部固定 RAG 队列状态；任一队列不可检查时整次采集失败。
+func (b *RabbitMQ) RAGQueueStats() ([]RabbitQueueStats, error) {
+	if b == nil || b.publisher == nil {
+		return nil, errors.New("RabbitMQ 发布 Channel 未初始化")
+	}
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
+	queueNames := []string{
+		RAGBuildQueue, ragBuildRetryShortQueue, ragBuildRetryMediumQueue, ragBuildRetryLongQueue, ragBuildDeadQueue,
+		RAGCustomerReplyQueue, ragCustomerReplyRetryQueue, ragCustomerReplyDeadQueue,
+	}
+	stats := make([]RabbitQueueStats, 0, len(queueNames))
+	for _, name := range queueNames {
+		queue, err := b.publisher.QueueInspect(name)
+		if err != nil {
+			return nil, fmt.Errorf("检查 RabbitMQ 队列 %s: %w", name, err)
+		}
+		stats = append(stats, RabbitQueueStats{Name: name, Messages: queue.Messages, Consumers: queue.Consumers})
+	}
+	return stats, nil
 }
 
 // PublishTask 发布持久任务并等待 Broker Confirm；未确认时调用方必须保留 Outbox 待重试状态。

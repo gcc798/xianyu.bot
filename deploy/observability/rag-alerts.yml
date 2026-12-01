@@ -1,0 +1,35 @@
+groups:
+  - name: xianyu-rag
+    rules:
+      - alert: XianyuRAGMetricsScrapeFailed
+        expr: xianyu_rag_metrics_scrape_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: RAG 指标来源连续采集失败
+          description: "{{ $labels.source }} 指标来源连续 5 分钟不可采集，请检查服务日志和依赖状态。"
+      - alert: XianyuRAGDependenciesNotReady
+        expr: xianyu_rag_dependencies_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: RAG 必要依赖未就绪
+          description: PostgreSQL、RabbitMQ 或活动 VectorStore 至少一个连续 2 分钟未就绪。
+      - alert: XianyuRAGDeadLettersPresent
+        expr: xianyu_rag_rabbitmq_queue_messages{queue=~".*\\.dead"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: RAG 死信队列存在消息
+          description: "队列 {{ $labels.queue }} 存在 {{ $value }} 条死信，请按任务 ID 和稳定错误码核查。"
+      - alert: XianyuRAGQueueHasNoConsumer
+        expr: xianyu_rag_rabbitmq_queue_messages > 0 and on(queue) xianyu_rag_rabbitmq_queue_consumers == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: RAG 队列积压且没有消费者
+          description: "队列 {{ $labels.queue }} 有待处理消息但连续 2 分钟没有消费者。"

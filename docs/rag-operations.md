@@ -54,6 +54,18 @@ pgvector 索引和 RustFS 对象需要一起纳入备份策略。Milvus 被选�
 
 当前 Goose 迁移采用前向升级；不保证 `Down` 迁移可无损撤销已产生的数据。升级失败时停止写入并恢复升级前的 PostgreSQL 与对象/向量存储备份，不要在生产环境重放初始化 SQL。
 
+## 指标与告警
+
+Server 的 `/metrics` 与 Worker 健康端口的 `/metrics` 以 Prometheus 文本格式公开运维指标。它们包含 Go/process 资源指标，以及以下不含业务正文、查询或凭据的聚合值：
+
+- `xianyu_rag_records{kind,status}`：构建任务、客服建议任务、Outbox、检索运行、Agent 运行和工具调用的当前记录数。
+- `xianyu_rag_index_versions{provider,state}`：各 VectorStore Provider 的索引版本状态。
+- `xianyu_rag_rabbitmq_queue_messages` 与 `xianyu_rag_rabbitmq_queue_consumers`：Worker 所见的固定 RAG 主队列、重试队列和死信队列状态。
+- `xianyu_rag_dependencies_ready`：进程必要依赖整体就绪状态。
+- `xianyu_rag_metrics_scrape_success{source}`：PostgreSQL 或 RabbitMQ 指标采集是否成功。
+
+生产环境应只允许监控网络访问 `/metrics`，不要直接暴露到公网。可导入 [RAG Dashboard](../deploy/observability/rag-dashboard.json)，并加载 [RAG 告警规则](../deploy/observability/rag-alerts.yml)。当前告警只覆盖确定性故障：指标采集失败、依赖未就绪、死信存在和队列有消息但无消费者。容量、延迟和积压阈值必须由真实压测数据确定，本模板不预设 SLO。
+
 ## 健康与故障处置
 
 - Worker `/ready` 同时检查 PostgreSQL、RabbitMQ 和活动 VectorStore；未就绪时先看对应容器健康状态和 Worker 日志。

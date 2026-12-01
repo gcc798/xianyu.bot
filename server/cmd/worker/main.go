@@ -150,7 +150,8 @@ func run() (runErr error) {
 		}
 	})
 	zap.L().Info("RAG Worker 启动")
-	healthErr := infra.RunHealthServer(workerCtx, settings.Worker.HealthPort, readiness)
+	metrics := infra.OperationalMetricsHandler(db, broker, readiness)
+	healthErr := infra.RunHealthServer(workerCtx, settings.Worker.HealthPort, readiness, metrics)
 	cancelWorker(nil)
 	background.Wait()
 	if healthErr != nil {

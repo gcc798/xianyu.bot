@@ -84,6 +84,11 @@ func TestRabbitMQTopologyConfirmAndManualAck(t *testing.T) {
 	require.Equal(t, messageID, redelivery.MessageId)
 	require.True(t, redelivery.Redelivered)
 	require.NoError(t, redelivery.Ack(false))
+	stats, err := broker.RAGQueueStats()
+	require.NoError(t, err)
+	require.Len(t, stats, 8)
+	require.Contains(t, stats, RabbitQueueStats{Name: RAGBuildQueue, Consumers: 1})
+	require.Contains(t, stats, RabbitQueueStats{Name: RAGCustomerReplyQueue})
 }
 
 func receiveRabbitDelivery(t *testing.T, deliveries <-chan RabbitDelivery) RabbitDelivery {

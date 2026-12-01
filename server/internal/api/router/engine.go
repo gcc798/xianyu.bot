@@ -10,7 +10,7 @@ import (
 )
 
 // Engine 创建 Gin 引擎并注册公开、鉴权和内部路由。
-func (r *Router) Engine(jwt *security.JWT) *gin.Engine {
+func (r *Router) Engine(jwt *security.JWT, metrics ...http.Handler) *gin.Engine {
 	engine := gin.New()
 	engine.Use(middleware.GinRecovery(true))
 	engine.Use(middleware.OpenTelemetry())
@@ -25,6 +25,9 @@ func (r *Router) Engine(jwt *security.JWT) *gin.Engine {
 	public.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, "ok")
 	})
+	if len(metrics) > 0 && metrics[0] != nil {
+		public.GET("/metrics", gin.WrapH(metrics[0]))
+	}
 
 	r.Auth.Init(public)
 	r.User.Init(private)
