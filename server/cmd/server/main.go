@@ -37,6 +37,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 1：加载服务配置并校验 JWT，确保安全配置错误在启动基础设施前失败。
 	settings, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -58,6 +59,7 @@ func run() error {
 			zap.L().Error("关闭 OpenTelemetry 失败", zap.Error(err))
 		}
 	}()
+	// 2：初始化数据库迁移和向量存储，并在启动阶段确认检索依赖可用。
 	db := infra.Postgres(settings.Postgres)
 	if db == nil {
 		return fmt.Errorf("PostgreSQL database name is required")
@@ -79,6 +81,7 @@ func run() error {
 	if err := vectorStore.Health(ctx); err != nil {
 		return fmt.Errorf("VectorStore became unhealthy during startup: %w", err)
 	}
+	// 3：创建共享存储、模型客户端和业务服务，再初始化需要持久化状态的连接能力。
 	mailSender := mail.NewSender(settings.Email)
 	objectStore, objectBucket, err := infra.NewObjectStore(settings.ObjectStore)
 	if err != nil {
@@ -109,6 +112,7 @@ func run() error {
 		return fmt.Errorf("initialize Xianyu: %w", err)
 	}
 
+	// 4：启动 MCP 与 Telegram 后台能力，注册本地及闲鱼工具并组装 Agent。
 	events := agent.NewEventHub(db)
 	mcpRegistry := agent.NewMCPRegistry(db)
 	if err := mcpRegistry.StartCatalogRefresh(ctx, time.Duration(settings.MCP.CatalogScanIntervalSeconds)*time.Second, settings.MCP.CatalogRefreshConcurrency); err != nil {
@@ -137,6 +141,7 @@ func run() error {
 	}
 	runner := agent.NewRunner(ctx, db, mcpRegistry, resources, events, localTools)
 	routes := router.New(api.New(svc, jwt, aiConfig, resources, sessions, runner, events))
+	// 5：将数据库与向量存储检查纳入就绪探针后启动 HTTP 服务。
 	readiness := func(checkCtx context.Context) error {
 		if err := db.WithContext(checkCtx).Exec("SELECT 1").Error; err != nil {
 			return err

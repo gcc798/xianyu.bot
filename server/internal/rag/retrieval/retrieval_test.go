@@ -95,3 +95,20 @@ func TestRAGRerankerUsesConfiguredModelAndValidatesIDs(t *testing.T) {
 	require.Len(t, ranked, 1)
 	require.Equal(t, "second", ranked[0].Document.ID)
 }
+
+func TestRankRerankerCandidatesRejectsInvalidOrder(t *testing.T) {
+	candidates := map[string]rag.SearchHit{
+		"first":  {Document: &schema.Document{ID: "first"}},
+		"second": {Document: &schema.Document{ID: "second"}},
+	}
+	for _, answer := range []string{`not-json`, `[]`, `["first","first"]`, `["first","unknown"]`} {
+		_, err := rankRerankerCandidates(answer, candidates, len(candidates))
+		require.Error(t, err, "answer=%s", answer)
+	}
+
+	ranked, err := rankRerankerCandidates(`["second","first"]`, candidates, len(candidates))
+	require.NoError(t, err)
+	require.Equal(t, []string{"second", "first"}, []string{ranked[0].Document.ID, ranked[1].Document.ID})
+	require.Equal(t, 2.0, ranked[0].Score)
+	require.Equal(t, 1.0, ranked[1].Score)
+}

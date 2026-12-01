@@ -247,6 +247,7 @@ func HandleCustomerReplyDelivery(
 	executor CustomerReplyTaskExecutor,
 	delivery infra.RabbitDelivery,
 ) (runErr error) {
+	// 1：恢复消息追踪上下文并校验协议，格式错误的消息直接拒绝且不进入任务执行。
 	ctx = infra.ExtractTraceContext(ctx, delivery.Headers)
 	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "customer.reply_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
 	defer span.End()
@@ -279,6 +280,7 @@ func HandleCustomerReplyDelivery(
 	default:
 		return delivery.Reject(false)
 	}
+	// 2：领取后加载原始消息，并在执行前确认该建议仍对应会话中的最新消息。
 	trigger, err := taskStore.LoadCustomerReplyMessage(ctx, claim.Task)
 	if err != nil {
 		_, failErr := taskStore.FailCustomerReplyTask(ctx, claim.Task.ID, workerID, "trigger_message_unavailable", false)
@@ -302,6 +304,7 @@ func HandleCustomerReplyDelivery(
 		}
 		return delivery.Nack(false, true)
 	}
+	// 3：执行期间续租；取消和租约丢失不重试，其他执行失败按错误类型决定重试。
 	result, executeErr := executeCustomerReplyTaskWithHeartbeat(ctx, taskStore, settings, workerID, claim.Task, func(taskContext context.Context) (retrieval.RAGRetrievalResult, error) {
 		return executor(taskContext, claim.Task, trigger)
 	})
@@ -327,6 +330,7 @@ func HandleCustomerReplyDelivery(
 		}
 		return republishCustomerReplyDelivery(ctx, broker, delivery)
 	}
+	// 4：仅持久化有证据的建议，并在提交前复核会话状态，防止过期结果覆盖新消息。
 	status, result := prepareCustomerReplyResult(result)
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
@@ -462,6 +466,7 @@ func HandleBuildDelivery(
 	executor BuildTaskExecutor,
 	delivery infra.RabbitDelivery,
 ) (runErr error) {
+	// 1：提取追踪信息并验证消息类型和载荷，无法解码的消息直接拒绝。
 	ctx = infra.ExtractTraceContext(ctx, delivery.Headers)
 	ctx, span := otel.Tracer("xianyu.bot/worker").Start(ctx, "rag.build_task.consume", trace.WithSpanKind(trace.SpanKindConsumer))
 	defer span.End()
@@ -500,6 +505,7 @@ func HandleBuildDelivery(
 		return delivery.Reject(false)
 	}
 
+	// 2：执行期间续租；成功先提交任务状态，主动取消时释放租约并重投消息。
 	executionErr := executeBuildTaskWithHeartbeat(ctx, taskStore, settings, workerID, claim.Task, executor)
 	if executionErr == nil {
 		if err := taskStore.CompleteBuildTask(ctx, claim.Task.ID, workerID); err != nil {
@@ -525,6 +531,7 @@ func HandleBuildDelivery(
 		return delivery.Nack(false, true)
 	}
 
+	// 3：记录构建失败及重试策略；达到重试上限的任务拒绝进入死信队列。
 	retryable := errors.Is(executionErr, rag.ErrProviderUnavailable)
 	errorCode := "pipeline_failed"
 	if retryable {

@@ -399,6 +399,7 @@ func nullableRAGID(id uint) any {
 
 func (s *RAGRetrievalService) rerankCandidates(ctx context.Context, query string, candidates []rag.SearchHit, topK int) ([]rag.SearchHit, string, error) {
 	const candidateLimit = 12
+	// 1：限制候选规模并读取可用模型，避免向外部模型发送过大的重排请求。
 	candidates = candidates[:min(len(candidates), candidateLimit)]
 	var models []model.AIModel
 	if err := s.db.WithContext(ctx).Where("enabled = ? AND api_key <> '' AND request_timeout_seconds > 0", true).Order("priority ASC, id ASC").Find(&models).Error; err != nil {
@@ -419,6 +420,7 @@ func (s *RAGRetrievalService) rerankCandidates(ctx context.Context, query string
 	if len(input) == 0 {
 		return nil, "", errors.New("Reranker 没有候选")
 	}
+	// 2：编码用户问题和候选文本；候选内容是不可信数据，只作为待比较文本传入模型。
 	encoded, err := json.Marshal(struct {
 		Query      string              `json:"query"`
 		Candidates []map[string]string `json:"candidates"`
@@ -427,6 +429,7 @@ func (s *RAGRetrievalService) rerankCandidates(ctx context.Context, query string
 		return nil, "", fmt.Errorf("编码 Reranker 候选: %w", err)
 	}
 	var failures []error
+	// 3：按优先级尝试模型，并拒绝未知、重复或不完整的候选排序结果。
 	for _, configured := range models {
 		model, err := openai.NewChatModel(ctx, &openai.ChatModelConfig{
 			APIKey: configured.APIKey, BaseURL: configured.BaseURL, Model: configured.Model,
@@ -444,35 +447,40 @@ func (s *RAGRetrievalService) rerankCandidates(ctx context.Context, query string
 			failures = append(failures, err)
 			continue
 		}
-		var rankedIDs []string
-		if err := json.Unmarshal([]byte(strings.TrimSpace(answer.Content)), &rankedIDs); err != nil || len(rankedIDs) != len(input) {
-			failures = append(failures, errors.New("Reranker 返回格式无效"))
-			continue
-		}
-		ranked := make([]rag.SearchHit, 0, len(rankedIDs))
-		seen := make(map[string]struct{}, len(rankedIDs))
-		valid := true
-		for _, id := range rankedIDs {
-			candidate, exists := ids[id]
-			if !exists {
-				valid = false
-				break
-			}
-			if _, duplicate := seen[id]; duplicate {
-				valid = false
-				break
-			}
-			seen[id] = struct{}{}
-			candidate.Score = float64(len(rankedIDs) - len(ranked))
-			ranked = append(ranked, candidate)
-		}
-		if !valid || len(seen) != len(input) {
-			failures = append(failures, errors.New("Reranker 返回了未知或重复候选"))
+		ranked, err := rankRerankerCandidates(answer.Content, ids, len(input))
+		if err != nil {
+			failures = append(failures, err)
 			continue
 		}
 		return ranked[:min(topK, len(ranked))], configured.Model, nil
 	}
 	return nil, "", errors.Join(failures...)
+}
+
+// rankRerankerCandidates 将模型返回的 ID 映射回原候选，并拒绝未知、重复或缺失项。
+func rankRerankerCandidates(answer string, candidates map[string]rag.SearchHit, candidateCount int) ([]rag.SearchHit, error) {
+	var rankedIDs []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(answer)), &rankedIDs); err != nil || len(rankedIDs) != candidateCount {
+		return nil, errors.New("Reranker 返回格式无效")
+	}
+	ranked := make([]rag.SearchHit, 0, len(rankedIDs))
+	seen := make(map[string]struct{}, len(rankedIDs))
+	for rank, id := range rankedIDs {
+		candidate, exists := candidates[id]
+		if !exists {
+			return nil, errors.New("Reranker 返回了未知或重复候选")
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return nil, errors.New("Reranker 返回了未知或重复候选")
+		}
+		seen[id] = struct{}{}
+		candidate.Score = float64(len(rankedIDs) - rank)
+		ranked = append(ranked, candidate)
+	}
+	if len(seen) != candidateCount {
+		return nil, errors.New("Reranker 返回了未知或重复候选")
+	}
+	return ranked, nil
 }
 
 func truncateRAGText(content string, maxRunes int) string {

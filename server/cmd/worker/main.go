@@ -34,6 +34,7 @@ func run() (runErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 1：加载并校验 Worker 配置，启动追踪并建立数据库及向量存储连接。
 	settings, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("加载 Worker 配置: %w", err)
@@ -75,6 +76,7 @@ func run() (runErr error) {
 		runErr = errors.Join(runErr, sqlDB.Close())
 	}()
 
+	// 2：声明消息拓扑并创建本进程租约标识，供任务领取和重试使用。
 	broker, err := infra.OpenRabbitMQ(settings.RabbitMQ)
 	if err != nil {
 		return err
@@ -112,6 +114,7 @@ func run() (runErr error) {
 		return fmt.Errorf("初始化客服知识服务: %w", err)
 	}
 
+	// 3：将共享存储、构建 Pipeline 和客服建议执行器交给 Worker 管理其消费生命周期。
 	return worker.New(db, taskStore, broker, vectorStore, objectStore, objectBucket, settings.Vector.Provider,
 		settings.Worker, workerID, pipeline.ExecuteBuildTask, knowledge.ExecuteCustomerReply).Run(ctx)
 }

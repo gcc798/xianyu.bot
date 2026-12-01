@@ -37,6 +37,7 @@ func main() {
 }
 
 func run() error {
+	// 1：解析评估范围和预算参数，拒绝缺少数据集或无效检索范围的运行。
 	var options evaluationOptions
 	flag.StringVar(&options.datasetPath, "dataset", "", "版本化评估数据集 JSON 路径")
 	flag.StringVar(&options.outputPath, "output", "", "报告 JSON 输出路径；默认写标准输出")
@@ -59,6 +60,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// 2：读取版本化数据集和运行配置，并验证评估账号与所有者范围。
 	settings, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("加载服务配置: %w", err)
@@ -77,6 +79,7 @@ func run() error {
 	if err := evaluation.ValidateRetrievalIdentity(ctx, db, options.ownerID, options.accountID, dataset); err != nil {
 		return err
 	}
+	// 3：初始化向量检索依赖并执行指定 Profile 的基准评估。
 	store, closeStore, err := infra.OpenVectorStore(ctx, settings.Vector, db)
 	if err != nil {
 		return err
@@ -98,6 +101,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// 4：将评估报告编码到标准输出，或以独占创建方式写入指定文件。
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if options.outputPath != "" {
