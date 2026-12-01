@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 )
 
-// OpenTelemetry extracts W3C trace context and records route status without capturing request contents.
+// OpenTelemetry 提取 W3C 链路上下文并记录路由状态，不采集请求正文。
 func OpenTelemetry() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := otel.GetTextMapPropagator().Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))

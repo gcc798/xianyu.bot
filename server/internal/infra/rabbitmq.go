@@ -115,7 +115,7 @@ func OpenRabbitMQ(settings config.RabbitMQ) (*RabbitMQ, error) {
 	return broker, nil
 }
 
-// DeclareTopology idempotently declares exchanges, queues, and bindings supplied by the owning module.
+// DeclareTopology 幂等声明调用模块提供的交换机、队列和绑定关系。
 func (b *RabbitMQ) DeclareTopology(topology Topology) error {
 	if b == nil || b.publisher == nil {
 		return errors.New("RabbitMQ 发布 Channel 未初始化")
@@ -258,7 +258,7 @@ func injectTraceHeaders(ctx context.Context) amqp.Table {
 	return headers
 }
 
-// ExtractTraceContext restores W3C trace metadata from a generic AMQP delivery.
+// ExtractTraceContext 从 AMQP 消息中恢复 W3C 链路追踪元数据。
 func ExtractTraceContext(ctx context.Context, headers amqp.Table) context.Context {
 	carrier := propagation.MapCarrier{}
 	for key, value := range headers {

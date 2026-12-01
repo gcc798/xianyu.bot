@@ -1,4 +1,4 @@
-// Command rag-retrieval-eval runs a versioned retrieval benchmark against published knowledge indexes.
+// Command rag-retrieval-eval 使用已发布知识索引运行版本化检索基准测试。
 package main
 
 import (

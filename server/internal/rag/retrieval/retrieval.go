@@ -36,32 +36,32 @@ type RAGRetrievalService struct {
 
 // RAGRetrievalRequest 只携带业务范围标识；owner 与索引版本由服务端解析。
 type RAGRetrievalRequest struct {
-	OwnerID     uint
-	AccountID   uint
-	ProductID   uint
-	Query       string
-	TopK        int
-	TokenBudget int
-	ProfileID   string
+	OwnerID     uint   // 发起检索的用户标识，由服务端鉴权上下文提供。
+	AccountID   uint   // 闲鱼账号标识，用于限定账号级知识范围。
+	ProductID   uint   // 可选商品标识；为零时不限定商品级绑定。
+	Query       string // 用户查询文本，不写入检索审计正文。
+	TopK        int    // 每路召回的候选数量上限。
+	TokenBudget int    // 最终证据上下文的 Token 预算。
+	ProfileID   string // 可选检索策略标识；空值使用默认策略。
 }
 
 // RAGRetrievalResult 返回可追溯证据及显式拒答状态。
 type RAGRetrievalResult struct {
-	RetrievalRunID   string           `json:"retrievalRunId"`
-	Status           string           `json:"status"`
-	AnswerStatus     string           `json:"answerStatus"`
-	Answer           string           `json:"answer,omitempty"`
-	AnswerModel      string           `json:"answerModel,omitempty"`
-	Evidence         []rag.Evidence   `json:"evidence"`
-	IndexVersionIDs  []string         `json:"indexVersionIds"`
-	ProfileID        string           `json:"profileId"`
-	ProfileVersion   string           `json:"profileVersion"`
-	RewrittenQueries []string         `json:"rewrittenQueries"`
-	Degradations     []string         `json:"degradations"`
-	EmbeddingModel   string           `json:"embeddingModel"`
-	RerankerModel    string           `json:"rerankerModel,omitempty"`
-	TokenUsage       *RAGTokenUsage   `json:"tokenUsage,omitempty"`
-	TimingsMS        map[string]int64 `json:"timingsMs"` // TimingsMS 记录主要检索与生成阶段耗时毫秒。
+	RetrievalRunID   string           `json:"retrievalRunId"`          // 本次检索的唯一审计标识。
+	Status           string           `json:"status"`                  // 检索状态；无充分证据时为 insufficient_evidence。
+	AnswerStatus     string           `json:"answerStatus"`            // 回答生成状态，与检索状态分别记录。
+	Answer           string           `json:"answer,omitempty"`        // 基于证据生成的回答。
+	AnswerModel      string           `json:"answerModel,omitempty"`   // 实际生成回答的模型名称。
+	Evidence         []rag.Evidence   `json:"evidence"`                // 可追溯的检索证据。
+	IndexVersionIDs  []string         `json:"indexVersionIds"`         // 本次检索使用的已发布索引版本。
+	ProfileID        string           `json:"profileId"`               // 本次使用的检索策略标识。
+	ProfileVersion   string           `json:"profileVersion"`          // 本次使用的检索策略版本。
+	RewrittenQueries []string         `json:"rewrittenQueries"`        // 实际参与召回的查询变体。
+	Degradations     []string         `json:"degradations"`            // 可选检索阶段不可用时记录的降级原因。
+	EmbeddingModel   string           `json:"embeddingModel"`          // 生成查询向量所用的模型。
+	RerankerModel    string           `json:"rerankerModel,omitempty"` // 成功重排时使用的模型名称。
+	TokenUsage       *RAGTokenUsage   `json:"tokenUsage,omitempty"`    // 回答模型返回的 Token 用量。
+	TimingsMS        map[string]int64 `json:"timingsMs"`               // 各检索与生成阶段的耗时，单位为毫秒。
 }
 
 // RAGTokenUsage 保存回答模型响应中实际返回的 Token 计数。
@@ -157,6 +157,7 @@ func (s *RAGRetrievalService) search(ctx context.Context, request RAGRetrievalRe
 }
 
 func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequest) (RAGRetrievalResult, error) {
+	// 1：校验请求和调用者对账号、商品的归属，再解析可见检索策略。
 	if request.OwnerID == 0 || request.AccountID == 0 || strings.TrimSpace(request.Query) == "" || request.TopK <= 0 || request.TokenBudget <= 0 {
 		return RAGRetrievalResult{}, rag.ErrInvalidRequest
 	}
@@ -180,6 +181,7 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 			return RAGRetrievalResult{}, rag.ErrInvalidRequest
 		}
 	}
+	// 2：按用户、账号和商品绑定范围解析可见的已发布索引版本。
 	var indexes []model.RAGIndexVersion
 	query := s.db.WithContext(ctx).Table("rag_index_versions AS version").
 		Select("version.*").Joins("JOIN rag_knowledge_bases AS kb ON kb.id = version.knowledge_base_id").
@@ -222,6 +224,7 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 			return RAGRetrievalResult{}, fmt.Errorf("%w: 查询 Embedding 输出维度无效", rag.ErrProviderUnavailable)
 		}
 	}
+	// 3：检查查询向量和索引模型兼容性，构造后续召回使用的授权范围。
 	timings["embedding"] = time.Since(embeddingStarted).Milliseconds()
 	versionIDs := make([]string, 0, len(indexes))
 	indexSpecs := make(map[string]rag.IndexSpec, len(indexes))
@@ -243,42 +246,13 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 	if err := scope.Validate(); err != nil {
 		return RAGRetrievalResult{}, err
 	}
-	denseRankLists := make([][]rag.SearchHit, 0, len(queries)*len(indexes))
-	keywordRankLists := make([][]rag.SearchHit, 0, len(queries))
-	retrievalStarted := time.Now()
-	retrievalCtx, retrievalSpan := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.hybrid_retrieval")
-	for queryIndex, queryText := range queries {
-		for _, index := range indexes {
-			found, err := s.vectorStore.Search(retrievalCtx, rag.DenseSearch{Index: indexSpecs[index.ID], Vector: queryVectors[queryIndex], TopK: request.TopK, Scope: scope})
-			if err != nil {
-				retrievalSpan.RecordError(err)
-				retrievalSpan.SetStatus(codes.Error, "vector search failed")
-				retrievalSpan.End()
-				return RAGRetrievalResult{}, fmt.Errorf("Dense 检索索引 %s: %w", index.ID, err)
-			}
-			authorizedHits := make([]rag.SearchHit, 0, len(found))
-			for _, hit := range found {
-				if hit.Document == nil || hit.Metadata.IndexVersionID != index.ID || hit.Metadata.OwnerID != 0 && hit.Metadata.OwnerID != request.OwnerID {
-					continue
-				}
-				authorizedHits = append(authorizedHits, hit)
-			}
-			denseRankLists = append(denseRankLists, authorizedHits)
-		}
-		variantRequest := request
-		variantRequest.Query = queryText
-		found, err := s.keywordSearch(retrievalCtx, variantRequest, versionIDs)
-		if err != nil {
-			retrievalSpan.RecordError(err)
-			retrievalSpan.SetStatus(codes.Error, "keyword search failed")
-			retrievalSpan.End()
-			return RAGRetrievalResult{}, err
-		}
-		keywordRankLists = append(keywordRankLists, found)
+	// 4：对每个查询变体执行 Dense 与关键词召回，并再次过滤越权向量结果。
+	denseRankLists, keywordRankLists, retrievalTimeMS, err := s.retrieveCandidates(ctx, request, queries, queryVectors, indexes, indexSpecs, versionIDs, scope)
+	if err != nil {
+		return RAGRetrievalResult{}, err
 	}
-	retrievalSpan.SetAttributes(attribute.Int("rag.index_count", len(indexes)), attribute.Int("rag.query_variant_count", len(queries)))
-	retrievalSpan.End()
-	timings["retrieval"] = time.Since(retrievalStarted).Milliseconds()
+	timings["retrieval"] = retrievalTimeMS
+	// 5：融合两路排序，按策略选择重排和父 Chunk 扩展，再裁剪证据预算。
 	fused := fuseRAGRanksMany(denseRankLists, keywordRankLists, profile.RRFConstant)
 	degradations := []string{}
 	rerankerModel := ""
@@ -315,6 +289,54 @@ func (s *RAGRetrievalService) rank(ctx context.Context, request RAGRetrievalRequ
 		return result, nil
 	}
 	return result, nil
+}
+
+// retrieveCandidates 执行双路召回；向量结果须再次核对索引版本和 owner，关键词查询沿用同一授权范围。
+func (s *RAGRetrievalService) retrieveCandidates(
+	ctx context.Context,
+	request RAGRetrievalRequest,
+	queries []string,
+	queryVectors [][]float64,
+	indexes []model.RAGIndexVersion,
+	indexSpecs map[string]rag.IndexSpec,
+	versionIDs []string,
+	scope rag.RetrievalScope,
+) ([][]rag.SearchHit, [][]rag.SearchHit, int64, error) {
+	started := time.Now()
+	retrievalCtx, span := otel.Tracer("xianyu.bot/rag").Start(ctx, "rag.hybrid_retrieval")
+	defer span.End()
+
+	denseRankLists := make([][]rag.SearchHit, 0, len(queries)*len(indexes))
+	keywordRankLists := make([][]rag.SearchHit, 0, len(queries))
+	for queryIndex, queryText := range queries {
+		for _, index := range indexes {
+			found, err := s.vectorStore.Search(retrievalCtx, rag.DenseSearch{Index: indexSpecs[index.ID], Vector: queryVectors[queryIndex], TopK: request.TopK, Scope: scope})
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, "vector search failed")
+				return nil, nil, 0, fmt.Errorf("Dense 检索索引 %s: %w", index.ID, err)
+			}
+			authorizedHits := make([]rag.SearchHit, 0, len(found))
+			for _, hit := range found {
+				if hit.Document == nil || hit.Metadata.IndexVersionID != index.ID || hit.Metadata.OwnerID != 0 && hit.Metadata.OwnerID != request.OwnerID {
+					continue
+				}
+				authorizedHits = append(authorizedHits, hit)
+			}
+			denseRankLists = append(denseRankLists, authorizedHits)
+		}
+		variantRequest := request
+		variantRequest.Query = queryText
+		found, err := s.keywordSearch(retrievalCtx, variantRequest, versionIDs)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "keyword search failed")
+			return nil, nil, 0, err
+		}
+		keywordRankLists = append(keywordRankLists, found)
+	}
+	span.SetAttributes(attribute.Int("rag.index_count", len(indexes)), attribute.Int("rag.query_variant_count", len(queries)))
+	return denseRankLists, keywordRankLists, time.Since(started).Milliseconds(), nil
 }
 
 // recordRetrievalRun 保存检索运行的脱敏审计快照，不记录查询、回答或文档正文。

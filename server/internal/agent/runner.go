@@ -55,25 +55,25 @@ type agentModelFactory func(context.Context, model.AIModel, model.AgentConfig) (
 
 // Runner 编排 Agent 运行、工具、资源和事件。
 type Runner struct {
-	root      context.Context             // root 是后台运行的根上下文。
-	db        *gorm.DB                    // db 持久化 Agent 运行数据。
-	registry  *MCPRegistry                // registry 提供远端 MCP 工具。
-	tools     *agenttool.Registry         // tools 提供本地工具。
-	resources *ResourceCatalog            // resources 管理资源交付。
-	newModel  agentModelFactory           // newModel 创建聊天模型。
-	events    *EventHub                   // events 发布 Agent 生命周期事件。
-	workerMu  sync.Mutex                  // workerMu 保护运行取消函数。
-	workers   map[uint]context.CancelFunc // workers 保存本进程运行任务。
+	root      context.Context             // 后台运行的根上下文。
+	db        *gorm.DB                    // Agent 运行记录的持久化连接。
+	registry  *MCPRegistry                // 远端 MCP 工具目录及运行时。
+	tools     *agenttool.Registry         // 本地 Agent 工具目录。
+	resources *ResourceCatalog            // 资源目录和交付能力。
+	newModel  agentModelFactory           // 根据配置创建聊天模型。
+	events    *EventHub                   // Agent 生命周期事件发布器。
+	workerMu  sync.Mutex                  // 保护当前进程中的运行取消函数。
+	workers   map[uint]context.CancelFunc // 当前进程中可取消的运行任务。
 }
 
 // ToolCatalogEntry 描述当前可供 Agent 调用的工具及其来源。
 type ToolCatalogEntry struct {
-	Code         string `json:"code"`                   // Code 是工具稳定编码。
-	Name         string `json:"name"`                   // Name 是工具名称。
-	Description  string `json:"description"`            // Description 说明工具能力。
-	Source       string `json:"source"`                 // Source 是本地或 MCP 服务名称。
-	ProviderCode string `json:"providerCode,omitempty"` // ProviderCode 是 MCP 服务编码。
-	Type         string `json:"type"`                   // Type 标识工具来源类型。
+	Code         string `json:"code"`                   // 工具稳定编码。
+	Name         string `json:"name"`                   // 面向用户展示的工具名称。
+	Description  string `json:"description"`            // 工具能力说明。
+	Source       string `json:"source"`                 // 本地工具或 MCP 服务名称。
+	ProviderCode string `json:"providerCode,omitempty"` // MCP 服务编码，本地工具为空。
+	Type         string `json:"type"`                   // 工具来源类型。
 }
 
 // NewRunner 创建 Agent 运行器。
@@ -123,8 +123,8 @@ func (s *Runner) ToolCatalog(_ context.Context) []ToolCatalogEntry {
 
 // RunResult 表示 Agent 运行及其最终回复。
 type RunResult struct {
-	Run       model.AgentRun      `json:"run"`                 // Run 是运行记录。
-	Assistant *model.AgentMessage `json:"assistant,omitempty"` // Assistant 是最终助手消息。
+	Run       model.AgentRun      `json:"run"`                 // Agent 运行记录。
+	Assistant *model.AgentMessage `json:"assistant,omitempty"` // 本次运行生成的最终助手消息。
 }
 
 // Submit 幂等提交用户消息并异步启动 Agent 运行。
@@ -246,6 +246,7 @@ func (s *Runner) prepare(ctx context.Context, ownerID, sessionID uint, content, 
 
 // execute 执行已准备的 Agent 运行并保存最终结果。
 func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunResult, error) {
+	// 1：初始化运行预算，并准备可用模型候选；不可用模型只记录事件并跳过。
 	run, aiModels, config := prepared.run, prepared.aiModels, prepared.config
 	started := time.Now()
 	harness := newAgentHarness(config)
@@ -275,6 +276,7 @@ func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunRes
 	if len(candidates) == 0 {
 		return s.failRun(ctx, run, harness, started, "model_setup_failed", errors.New("所有已启用模型均不可用"))
 	}
+	// 2：根据用户请求路由获准工具，并创建受预算控制的本地与 MCP 工具。
 	route, err := routeMCPTools(runContext, candidates[0].chat, harness, mcpRegistry, run.OwnerID, prepared.content, prepared.directives)
 	if err != nil {
 		return s.failRun(ctx, run, harness, started, agentEndReason(runContext, err), err)
@@ -305,6 +307,7 @@ func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunRes
 		}
 	}
 	s.publish(run.SessionID, "system.prompt", map[string]any{"runId": run.ID, "turnNo": 1, "content": instruction})
+	// 3：组装系统指令、中间件和模型故障转移策略。
 	var selected atomic.Pointer[model.AIModel]
 	selected.Store(&candidates[0].config)
 	var selectedIndex atomic.Int64
@@ -364,6 +367,7 @@ func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunRes
 	if err != nil {
 		return s.failRun(ctx, run, harness, started, "history_failed", err)
 	}
+	// 4：流式消费模型事件，累计用量并保留最后一条助手文本回复。
 	iterator := adk.NewRunner(runContext, adk.RunnerConfig{Agent: agent, EnableStreaming: true}).Run(runContext, history)
 	var finalMessage *schema.Message
 	inputTokens, outputTokens := 0, 0
@@ -394,6 +398,7 @@ func (s *Runner) execute(ctx context.Context, prepared preparedAgentRun) (RunRes
 	if finalMessage == nil || strings.TrimSpace(finalMessage.Content) == "" {
 		return s.failRun(ctx, run, harness, started, "empty_response", errors.New("模型未返回最终消息"))
 	}
+	// 5：持久化完整运行结果后再发布完成事件，避免提前报告成功。
 	result, err := completeAgentRun(ctx, s.db, run, harness, started, inputTokens, outputTokens, finalMessage.Content)
 	if err != nil {
 		return RunResult{}, err

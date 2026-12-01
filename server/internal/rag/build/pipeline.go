@@ -34,6 +34,7 @@ const (
 	ragParentChildren = 4
 )
 
+// ragPipelineSource 是索引清单关联的不可变文档版本快照。
 type ragPipelineSource struct {
 	VersionID   uint   `gorm:"column:version_id"`
 	DocumentID  uint   `gorm:"column:document_id"`
@@ -75,6 +76,7 @@ func NewBuildPipeline(db *gorm.DB, vectorStore rag.VectorStore, taskStore *ragst
 
 // ExecuteBuildTask 执行固定索引快照；仅完整写入并校验后切换在线版本。
 func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildTask) error {
+	// 1：读取 staging 索引、知识库和固定文档快照，避免构建期间混入后续修改。
 	var index model.RAGIndexVersion
 	if err := p.db.WithContext(ctx).Where("id = ? AND state = ?", task.IndexVersionID, rag.IndexStaging).First(&index).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -101,6 +103,7 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "parsing", 10); err != nil {
 		return err
 	}
+	// 2：将快照来源转换为父子 Chunk，同时生成语义一致的关键词索引记录。
 	chunks := make([]rag.VectorRecord, 0)
 	keywordRows := make([]map[string]any, 0)
 	childChunkCount := 0
@@ -176,6 +179,7 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "embedding", 35); err != nil {
 		return err
 	}
+	// 3：逐批生成并校验向量后写入 staging 索引，失败时不会切换在线版本。
 	indexSpec := rag.IndexSpec{
 		ID: index.ID, Provider: index.Provider, EmbeddingModel: index.EmbeddingModel,
 		Dimensions: index.Dimensions, Distance: rag.DistanceMetric(index.Distance),
@@ -209,6 +213,7 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "keyword_index", 80); err != nil {
 		return err
 	}
+	// 4：事务内保存关键词记录并核对向量数量，确保两路索引都完整。
 	if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for start := 0; start < len(keywordRows); start += p.settings.BatchSize {
 			end := min(start+p.settings.BatchSize, len(keywordRows))
@@ -236,6 +241,7 @@ func (p *RAGBuildPipeline) ExecuteBuildTask(ctx context.Context, task rag.BuildT
 	if err := p.tasks.UpdateBuildTaskProgress(ctx, task.ID, task.LeaseOwner, "publishing", 95); err != nil {
 		return err
 	}
+	// 5：所有索引记录通过校验后，才原子发布该版本。
 	return p.publishIndex(ctx, index, sources, int64(len(chunks)))
 }
 

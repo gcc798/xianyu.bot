@@ -292,6 +292,7 @@ func (s *RAGKnowledgeStore) CreateTextBuild(
 	digest := sha256.Sum256([]byte(content))
 	contentSHA256 := hex.EncodeToString(digest[:])
 	var build RAGTextBuild
+	// 1：事务内锁定知识库并复核权限和商品绑定，确保快照归属稳定。
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var kb model.RAGKnowledgeBase
 		kbQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = 'active'", knowledgeBaseID)
@@ -315,6 +316,7 @@ func (s *RAGKnowledgeStore) CreateTextBuild(
 				return fmt.Errorf("%w: 商品知识库至少需要绑定一个商品", rag.ErrInvalidRequest)
 			}
 		}
+		// 2：按来源类型和内容摘要复用文档及任务，避免重复提交相同快照。
 		var document model.RAGDocument
 		err := tx.Where("knowledge_base_id = ? AND source_type = ? AND title = ?", kb.ID, sourceType, strings.TrimSpace(title)).First(&document).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -366,6 +368,7 @@ func (s *RAGKnowledgeStore) CreateTextBuild(
 		}
 		document.CurrentVersionID = &version.ID
 
+		// 3：创建 staging 索引，并固化当前知识库全部有效文档版本清单。
 		indexVersion := model.RAGIndexVersion{
 			ID: "idx-" + uuid.NewString(), KnowledgeBaseID: kb.ID, OwnerID: kb.OwnerID,
 			Provider: provider, EmbeddingModel: embeddingModel, Dimensions: dimensions,
@@ -389,6 +392,7 @@ func (s *RAGKnowledgeStore) CreateTextBuild(
 		if err != nil {
 			return err
 		}
+		// 4：任务和 Outbox 与文档、索引清单同事务提交，避免留下不可调度构建。
 		build = RAGTextBuild{Document: document, DocumentVersion: version, IndexVersion: indexVersion, Task: task}
 		return nil
 	})

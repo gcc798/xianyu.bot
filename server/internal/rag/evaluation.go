@@ -51,7 +51,7 @@ type RankedDocument struct {
 	Score      float64 `json:"score"`      // Score 是检索系统输出的排序分数。
 }
 
-// RankEvidence converts authorized retrieval evidence into benchmark document IDs while preserving rank scores.
+// RankEvidence 将已授权检索证据转换为基准文档标识，并保留原始排序分数。
 func RankEvidence(evidence []Evidence) []RankedDocument {
 	ranked := make([]RankedDocument, 0, len(evidence))
 	for _, item := range evidence {

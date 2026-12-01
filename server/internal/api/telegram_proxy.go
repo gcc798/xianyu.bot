@@ -23,7 +23,7 @@ func NewTelegramProxyAPI() *TelegramProxyAPI { return new(TelegramProxyAPI) }
 // telegramHTTPClient 执行允许长轮询的 Telegram 请求。
 var telegramHTTPClient = &http.Client{Timeout: 15 * time.Minute}
 
-// Proxy preserves the Telegram service method, path, query, status, headers, and body behind system authentication.
+// Proxy 在系统鉴权后转发 Telegram 服务请求，并保留方法、路径、查询参数、状态码、响应头和响应正文。
 func (a *TelegramProxyAPI) Proxy(c *gin.Context) {
 	upstream, err := telegramRequest(c)
 	if err != nil {
